@@ -1,0 +1,333 @@
+// Engine tests for Breakdown Builder (no JUCE).
+// g++ -O2 -std=c++17 -ISource -ITools Tools/EngineTest.cpp Source/Model.cpp Source/Analyzer.cpp Source/Generator.cpp Source/Synth.cpp -o EngineTest
+// ./EngineTest [full_track.wav] [8bar_clip.wav] [40bar_clip.wav]   (the WAVs are optional)
+#include "Analyzer.h"
+#include "Generator.h"
+#include "Synth.h"
+#include "WavIO.h"
+#include <cstdio>
+#include <cmath>
+
+using namespace bb;
+static int fails = 0, checks = 0;
+#define CHECK(cond, ...) do { ++checks; if (! (cond)) { ++fails; std::printf ("  FAIL: "); std::printf (__VA_ARGS__); std::printf ("\n"); } } while (0)
+
+static int countLane (const std::vector<Note>& v, int lane) { int c = 0; for (auto& n : v) c += n.lane == lane; return c; }
+
+// renders a song's MIDI (drops + breakdowns) with the built-in sounds
+static void renderSong (const Song& song, double sr, std::vector<float>& L, std::vector<float>& R)
+{
+    Sounds snd;
+    snd.build (sr, song.bpm, 4.0);
+    const double spb = 60.0 / song.bpm * sr;
+    const int total = (int) (song.bars * 4 * spb) + (int) sr;
+    L.assign ((size_t) total, 0.0f);
+    R.assign ((size_t) total, 0.0f);
+    auto place = [&] (SampleRef s, double beat, int vel, int note, int base)
+    {
+        if (! s) return;
+        const int p = (int) std::lround (beat * spb);
+        const double rate = std::pow (2.0, (note - base) / 12.0);
+        const float g = (float) std::pow (vel / 127.0, 1.5) * 0.7f;
+        for (int i = 0; ; ++i)
+        {
+            const double sp = i * rate;
+            const int k = (int) sp;
+            if (k + 1 >= s->size() || p + i >= total) break;
+            L[(size_t) (p + i)] += s->l[(size_t) k] * g;
+            R[(size_t) (p + i)] += s->r[(size_t) k] * g;
+        }
+    };
+    for (auto& n : wholeSongDrops (song)) place (snd.get (song.dropLanes[(size_t) n.lane].role), n.beat, n.vel, n.note, song.dropLanes[(size_t) n.lane].note);
+    for (auto& n : wholeSongBreaks (song))
+    {
+        const Role r = breakLaneRole (n.lane);
+        place ((r == Role::Riser || r == Role::Downlifter) ? snd.sweep (r, (int) (n.len * spb)) : snd.get (r), n.beat, n.vel, n.note, kBaseNote);
+    }
+    float pk = 1e-9f;
+    for (size_t i = 0; i < L.size(); ++i) pk = std::max ({ pk, std::abs (L[i]), std::abs (R[i]) });
+    for (size_t i = 0; i < L.size(); ++i) { L[i] *= 0.9f / pk; R[i] *= 0.9f / pk; }
+}
+
+int main (int argc, char** argv)
+{
+    // ================================================================ analyser on the real track (optional)
+    if (argc > 1)
+    {
+        std::printf ("Analyser: %s\n", argv[1]);
+        WavData w;
+        CHECK (readWav (argv[1], w), "read track");
+        auto a = analyseTrack (w.mono, w.sr);
+        CHECK (a.ok && std::abs (a.bpm - 160.0) < 0.01, "tempo %.2f", a.bpm);
+        std::string got;
+        for (auto& b : a.boxes) got += std::string (typeId (b.type)) + ":" + std::to_string (b.start + 1) + "-" + std::to_string (b.start + b.len) + " ";
+        const std::string want = "introhalf:1-8 drop:9-15 smallmini:16-16 drop:17-23 smallmini:24-24 full:25-40 drop:41-47 smallmini:48-48 drop:49-55 smallmini:56-56 full:57-96 "
+                                 "drop:97-103 smallmini:104-104 drop:105-111 smallmini:112-112 drop:113-119 smallmini:120-120 drop:121-127 smallmini:128-128 drop:129-135 "
+                                 "smallmini:136-136 drop:137-143 outro:144-148 ";
+        CHECK (got == want, "timeline:\n    got  %s\n    want %s", got.c_str(), want.c_str());
+        Song song;
+        song.mode = Mode::File;
+        songFromAnalysis (song, a);
+        const int f40 = song.boxAtBar (60);
+        CHECK (f40 >= 0 && song.boxes[(size_t) f40].len == 40 && fullMode (song, f40) == "follow", "40-bar breakdown follows your kicks");
+        CHECK (mainDropStart (song) == 96, "main drop starts at bar 97 (%d)", mainDropStart (song) + 1);
+        const int d1 = song.boxAtBar (8), d2 = song.boxAtBar (40), dm = song.boxAtBar (100);
+        CHECK (boxEnergy (song, d1) < boxEnergy (song, d2) && boxEnergy (song, d2) < boxEnergy (song, dm) && boxEnergy (song, dm) == 1.0, "energy builds to the main drop");
+        // follow mode never writes kicks over your own fake drops
+        auto fn = generateBox (song, f40);
+        bool kickOnReturn = false;
+        for (auto& n : fn)
+        {
+            const int bar = song.boxes[(size_t) f40].start + (int) (n.beat / 4.0);
+            if ((n.lane == BK_Kick || n.lane == BK_KickThin) && bar < (int) song.kickMap.size() && (song.kickMap[(size_t) bar] == 'K' || song.kickMap[(size_t) bar] == 'k')) kickOnReturn = true;
+        }
+        CHECK (! kickOnReturn, "follow mode leaves your kick returns alone");
+        CHECK (generateBox (song, (int) song.boxes.size() - 1).empty(), "learned outro is ignored");
+        if (argc > 3)
+        {
+            WavData c8, c40;
+            readWav (argv[2], c8);
+            readWav (argv[3], c40);
+            auto s8 = learnShape (c8.mono, c8.sr, 0.0, "8"), s40 = learnShape (c40.mono, c40.sr, 0.0, "40");
+            CHECK (s8.bars.size() == 8 && s40.bars.size() == 40, "shape lengths %zu %zu", s8.bars.size(), s40.bars.size());
+            CHECK (s40.bars.substr (8, 7).find ('K') != std::string::npos && s40.bars.substr (24, 6) == "RRRRRR" && s40.bars[31] == 's' && s40.bars.substr (38) == "PP",
+                   "40-bar shape: %s", s40.bars.c_str());
+            std::printf ("  shape 40: %s\n", s40.bars.c_str());
+            // using the shape on a 32-bar full breakdown
+            Song sc;
+            sc.mode = Mode::Scratch;
+            applyTemplate (sc, "Hard techno track");
+            sc.shapes.push_back (s40);
+            int fi = -1;
+            for (size_t i = 0; i < sc.boxes.size(); ++i) if (sc.boxes[i].type == BoxType::Full) fi = (int) i;
+            sc.boxes[(size_t) fi].set ("mode", 3);
+            const std::string lay = fullLayout (sc, fi);
+            CHECK (fullMode (sc, fi) == "shape" && lay.size() == 32 && lay.find ('R') != std::string::npos && lay.substr (30) == "PP", "shape stretched to 32 bars: %s", lay.c_str());
+            std::printf ("  shape on 32 bars: %s\n", lay.c_str());
+        }
+    }
+
+    // ================================================================ editing
+    std::printf ("Editing\n");
+    {
+        Song s;
+        s.mode = Mode::Scratch;
+        applyTemplate (s, "Hard techno track");
+        CHECK (s.bars == 16 + 15 + 1 + 16 + 4 + 16 + 32 + 15 + 1 + 16 + 16, "template length %d", s.bars);
+        const int n0 = (int) s.boxes.size();
+        addBox (s, BoxType::Mini, 3);
+        CHECK ((int) s.boxes.size() == n0 + 1 && s.boxes.back().type == BoxType::SmallMini, "a 3-bar Mini becomes a Small Mini");
+        resizeBox (s, (int) s.boxes.size() - 1, 0, s.boxes.back().start + 10);
+        CHECK (s.boxes.back().type == BoxType::Filler && s.boxes.back().len == 10, "stretching to 10 bars makes it a Filler");
+        resizeBox (s, (int) s.boxes.size() - 1, 0, s.boxes.back().start + 20);
+        CHECK (s.boxes.back().type == BoxType::Full, "and to 20 bars a Full");
+        setType (s, (int) s.boxes.size() - 1, BoxType::Mini);
+        resizeBox (s, (int) s.boxes.size() - 1, 0, s.boxes.back().start + 24);
+        CHECK (s.boxes.back().type == BoxType::Mini && s.boxes.back().pinned, "a type picked by hand stays");
+        const int before = s.bars;
+        moveBox (s, (int) s.boxes.size() - 1, 0);
+        CHECK (s.boxes[0].type == BoxType::Mini && s.boxes[0].start == 0 && s.boxes[1].start == 24 && s.bars == before, "reorder keeps boxes back to back");
+        duplicateBox (s, 1);
+        CHECK (s.boxes[2].type == s.boxes[1].type && s.boxes[2].start == s.boxes[1].end(), "duplicate");
+        removeBox (s, 2);
+        CHECK (s.bars == before, "remove");
+        // learned song: fixed length, shrink leaves a gap, grow eats the neighbour, merge, split
+        Song l;
+        l.mode = Mode::File;
+        l.bars = 48;
+        for (auto p : std::vector<std::pair<BoxType, int>> { { BoxType::Drop, 16 }, { BoxType::SmallMini, 1 }, { BoxType::Drop, 15 }, { BoxType::Full, 16 } })
+        {
+            Box b; b.uid = l.nextUid++; b.type = p.first; b.len = p.second; initSeed (b, (uint32_t) b.uid); l.boxes.push_back (b);
+        }
+        normalise (l);
+        resizeBox (l, 0, 0, 8);
+        CHECK (l.boxes.size() == 5 && l.boxes[1].type == BoxType::Empty && l.boxes[1].len == 8 && l.bars == 48, "shrink 16 -> 8 leaves an 8-bar gap");
+        CHECK (fillEmpty (l, 1, BoxType::Drop) && l.boxes[1].type == BoxType::Drop && l.boxes[1].len == 8, "add a new box in the gap");
+        resizeBox (l, 2, l.boxes[2].start, l.boxes[2].end() + 3);
+        CHECK (l.boxes[2].len == 4 && l.boxes[3].len == 12 && l.bars == 48, "growing takes bars from the neighbour (%d %d)", l.boxes[2].len, l.boxes[3].len);
+        CHECK (l.boxes[2].type == BoxType::Mini, "the small mini grew into a Mini");
+        const int last = (int) l.boxes.size() - 1;
+        CHECK (splitBox (l, last, l.boxes[(size_t) last].start + 8) && l.boxes.back().len == 8, "split");
+        CHECK (mergeWithNext (l, last) && l.boxes.back().len == 16 && l.boxes.back().type == BoxType::Full, "merge");
+        CHECK (mergeWithNext (l, (int) l.boxes.size() - 2) && l.boxes.back().type == BoxType::Full && l.boxes.back().len == 28, "merging a drop into a breakdown makes it part of the breakdown");
+        int total = 0;
+        for (auto& b : l.boxes) total += b.len;
+        CHECK (total == 48, "learned song length stays fixed");
+    }
+
+    // ================================================================ generators: every type, many settings and seeds
+    std::printf ("Generators\n");
+    {
+        Song s;
+        s.mode = Mode::Scratch;
+        applyTemplate (s, "Hard techno track");
+        int bad = 0, gapBad = 0, empty = 0, total = 0;
+        for (size_t i = 0; i < s.boxes.size(); ++i)
+        {
+            Box& b = s.boxes[i];
+            for (int seed = 0; seed < 12; ++seed)
+            {
+                for (auto& p : paramsFor (b.type))
+                {
+                    if (p.type != ParamType::Choice || p.choices.empty()) continue;
+                    const double old = b.get (p.key);
+                    for (int c = 0; c < (int) p.choices.size(); ++c)
+                    {
+                        b.set (p.key, c);
+                        auto v = generateBox (s, (int) i);
+                        ++total;
+                        if (v.empty() && b.type != BoxType::Outro) ++empty;
+                        const double T = b.len * 4.0;
+                        for (auto& n : v)
+                        {
+                            const bool crashDrop = isBreak (b.type) && n.lane == BK_Crash && std::abs (n.beat - T) < 1e-6;
+                            if (n.beat < -1e-6 || (n.beat >= T && ! crashDrop) || n.vel < 1 || n.vel > 127 || n.note < 0 || n.note > 127 || ! std::isfinite (n.beat)) ++bad;
+                        }
+                        if (isBreak (b.type))
+                        {
+                            static const double g[5] = { 0, 0.25, 0.5, 1.0, 2.0 };
+                            const double gap = std::max (g[std::clamp (b.geti ("gap"), 0, 4)], b.get ("pause") >= 20 ? 0.5 : 0.0);
+                            for (auto& n : v)
+                                if (n.beat >= T - gap + 0.02 && n.beat < T - 1e-6 && n.lane != BK_Riser && n.lane != BK_Down) ++gapBad;
+                        }
+                    }
+                    b.set (p.key, old);
+                }
+                diceNew (b);
+            }
+        }
+        CHECK (bad == 0, "%d notes outside their box or out of range", bad);
+        CHECK (gapBad == 0, "%d notes inside the space before the drop", gapBad);
+        CHECK (empty == 0, "%d settings combinations gave no notes", empty);
+        std::printf ("  %d box/setting/seed combinations checked\n", total);
+
+        // the Extreme ladder: more fake-drop bars and silence as it goes up
+        int fi = -1;
+        for (size_t i = 0; i < s.boxes.size(); ++i) if (s.boxes[i].type == BoxType::Full) fi = (int) i;
+        Box& f = s.boxes[(size_t) fi];
+        double prevKick = -1;
+        for (int ex : { 0, 25, 50, 75, 100 })
+        {
+            f.set ("extreme", ex);
+            double avg = 0, sil = 0;
+            for (int d = 0; d < 20; ++d)
+            {
+                diceNew (f);
+                const std::string lay = fullLayout (s, fi);
+                for (char c : lay) { avg += (c == 'K' || c == 'k' || c == 'b'); sil += c == 's'; }
+            }
+            avg /= 20; sil /= 20;
+            std::printf ("  extreme %3d: %.1f kick bars, %.1f silent bars on average\n", ex, avg, sil);
+            CHECK (avg >= prevKick, "kick bars rise with Extreme (%.1f after %.1f)", avg, prevKick);
+            if (ex == 0) CHECK (avg == 0 && sil == 0, "Extreme 0 is a simple breakdown");
+            if (ex == 100) CHECK (avg >= 8 && sil >= 1, "Extreme 100 has fake drops and silent bars");
+            prevKick = avg;
+        }
+        // dice: different patterns, back and forward return the same ones
+        f.set ("extreme", 100);
+        const auto a = generateBox (s, fi);
+        diceNew (f);
+        const auto bnotes = generateBox (s, fi);
+        CHECK (a.size() != bnotes.size() || ! std::equal (a.begin(), a.end(), bnotes.begin(), [] (const Note& x, const Note& y) { return x.beat == y.beat && x.lane == y.lane; }), "dice changes the pattern");
+        CHECK (diceBack (f), "back");
+        const auto c = generateBox (s, fi);
+        CHECK (c.size() == a.size() && std::equal (a.begin(), a.end(), c.begin(), [] (const Note& x, const Note& y) { return x.beat == y.beat && x.lane == y.lane && x.vel == y.vel; }), "back returns the earlier pattern exactly");
+        CHECK (diceForward (f) && generateBox (s, fi).size() == bnotes.size(), "forward again");
+        // lock keeps a lane while dice changes the rest
+        lockLane (s, fi, BK_Snare);
+        const int snareBefore = countLane (generateBox (s, fi), BK_Snare);
+        for (int d = 0; d < 5; ++d) diceNew (f);
+        CHECK (countLane (generateBox (s, fi), BK_Snare) == snareBefore && isLaneLocked (s, fi, BK_Snare), "locked lane survives the dice");
+        unlockLane (s, fi, BK_Snare);
+        setLaneMuted (s, fi, BK_Kick, true);
+        CHECK (countLane (generateBox (s, fi), BK_Kick) == 0, "muted lane is empty");
+        setLaneMuted (s, fi, BK_Kick, false);
+        // reverse crash ends where the drop (gap) starts
+        {
+            GenOptions opt; opt.revCrashBeats = 6.0;
+            for (auto& n : generateBox (s, fi, opt))
+                if (n.lane == BK_RevCrash) CHECK (std::abs (n.beat + n.len - (f.len * 4.0 - 0.25)) < 1e-6, "reverse crash ends on the gap (%.3f)", n.beat + n.len);
+        }
+        // drops: layers build up, energy builds to the main drop, lanes and mutes
+        const int main = s.boxAtBar (mainDropStart (s));
+        int firstDrop = -1;
+        for (size_t i = 0; i < s.boxes.size(); ++i) if (s.boxes[i].type == BoxType::Drop) { firstDrop = (int) i; break; }
+        CHECK (boxEnergy (s, firstDrop) < boxEnergy (s, main) && boxEnergy (s, main) == 1.0, "first drop lighter than the main drop");
+        int outro = (int) s.boxes.size() - 1;
+        CHECK (s.boxes[(size_t) outro].type == BoxType::Outro && boxEnergy (s, outro) < boxEnergy (s, firstDrop), "outro lightest");
+        auto lanesAt = [&] (int idx, int bar)
+        {
+            std::set<int> l;
+            for (auto& n : generateBox (s, idx)) if ((int) (n.beat / 4.0) == bar) l.insert (n.lane);
+            return (int) l.size();
+        };
+        CHECK (lanesAt (main, 13) > lanesAt (main, 1), "layers come in during the main drop (%d -> %d)", lanesAt (main, 1), lanesAt (main, 13));
+        CHECK (lanesAt (main, 13) > lanesAt (firstDrop, 13), "the main drop is busier than the first drop");
+        int kickLane = 0;
+        CHECK (countLane (generateBox (s, main), kickLane) == s.boxes[(size_t) main].len * 4, "scratch drops have a four-on-the-floor kick");
+        setLaneMuted (s, main, 1, true);
+        CHECK (countLane (generateBox (s, main), 1) == 0, "per-section mute");
+        setLaneMuted (s, main, 1, false);
+        s.dropLanes[2].enabled = false;
+        CHECK (countLane (wholeSongDrops (s), 2) == 0, "disabled lane leaves the whole-song MIDI");
+        s.dropLanes[2].enabled = true;
+        // whole song: drops only vs breakdowns only
+        const auto wd = wholeSongDrops (s), wb = wholeSongBreaks (s);
+        bool dropsOnly = true, breaksOnly = true;
+        for (auto& n : wd) { const int bi = s.boxAtBar ((int) (n.beat / 4.0)); if (bi >= 0 && isBreak (s.boxes[(size_t) bi].type)) dropsOnly = false; }
+        for (auto& n : wb) { const int bi = s.boxAtBar ((int) std::min (n.beat / 4.0, s.bars - 1.0)); if (bi >= 0 && isDropType (s.boxes[(size_t) bi].type) && std::fmod (n.beat, 4.0) > 0.01) breaksOnly = false; }
+        CHECK (dropsOnly && ! wd.empty(), "whole-song clips contain only drops");
+        CHECK (breaksOnly && ! wb.empty(), "breakdown MIDI stays inside the breakdowns");
+        // learned mode: no kick lane in drops
+        Song ls = s;
+        ls.mode = Mode::File;
+        CHECK (countLane (generateBox (ls, main), 0) == 0, "learned track: no kick written in drops");
+    }
+
+    // ================================================================ sounds and round trip
+    std::printf ("Sounds and round trip\n");
+    {
+        Sounds snd;
+        snd.build (48000.0, 150.0, 4.0);
+        for (int r = 0; r < (int) Role::Count; ++r)
+        {
+            auto x = snd.get ((Role) r);
+            float pk = 0;
+            bool fin = true;
+            if (x) for (int i = 0; i < x->size(); ++i) { pk = std::max (pk, std::abs (x->l[(size_t) i])); fin = fin && std::isfinite (x->l[(size_t) i]); }
+            CHECK (x && x->size() > 100 && pk > 0.1f && pk <= 1.0f && fin, "built-in %s", roleName ((Role) r));
+        }
+        CHECK (std::abs (snd.get (Role::RevCrash)->size() - 4 * 60.0 / 150.0 * 48000.0) < 2, "reverse crash is exactly 4 beats");
+        Player pl;
+        pl.trigger (snd.get (Role::OpenHat), 1.0, 1.0f, 0, 1, false);
+        std::vector<float> l (512), r (512);
+        pl.render (l.data(), r.data(), 512);
+        pl.trigger (snd.get (Role::ClosedHat), 1.0, 1.0f, 0, 1, true);
+        for (int k = 0; k < 4; ++k) pl.render (l.data(), r.data(), 512);
+        CHECK (pl.activeVoices() == 1, "closed hat chokes the open hat (%d voices)", pl.activeVoices());
+        for (int k = 0; k < 6; ++k) pl.render (l.data(), r.data(), 512);
+        CHECK (pl.activeVoices() == 0, "voices end");
+
+        // render a scratch song and learn it back
+        Song s;
+        s.mode = Mode::Scratch;
+        s.bpm = 150.0;
+        applyTemplate (s, "Short tool");
+        std::vector<float> L, R;
+        renderSong (s, 44100.0, L, R);
+        writeWav ("/tmp/bb_roundtrip.wav", L, R, 44100);
+        std::vector<float> mono (L.size());
+        for (size_t i = 0; i < L.size(); ++i) mono[i] = 0.5f * (L[i] + R[i]);
+        auto a = analyseTrack (mono, 44100.0);
+        std::string got;
+        for (auto& b : a.boxes) got += std::string (typeId (b.type)) + ":" + std::to_string (b.start + 1) + "-" + std::to_string (b.start + b.len) + " ";
+        std::printf ("  scratch song: introfull:1-8 drop:9-40 filler:41-48 drop:49-80 outro:81-88\n  learned back: %s(%.2f BPM)\n", got.c_str(), a.bpm);
+        CHECK (std::abs (a.bpm - 150.0) < 0.01, "tempo learned back %.2f", a.bpm);
+        bool foundFiller = false;
+        for (auto& b : a.boxes) if (isBreak (b.type) && b.start >= 38 && b.start <= 41 && b.start + b.len >= 46 && b.start + b.len <= 49) foundFiller = true;
+        CHECK (foundFiller, "the filler breakdown is found where it was written");
+    }
+
+    std::printf ("%d checks, %s\n", checks, fails == 0 ? "ALL PASSED" : (std::to_string (fails) + " FAILED").c_str());
+    return fails == 0 ? 0 : 1;
+}

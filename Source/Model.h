@@ -1,0 +1,156 @@
+// Breakdown Builder (WOLLER) - the song model: boxes, their settings, lanes and editing. Plain C++ (no JUCE).
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace bb
+{
+// ---------------------------------------------------------------- random numbers (deterministic per seed)
+struct Rng
+{
+    uint64_t s;
+    explicit Rng (uint64_t seed) : s (seed * 0x9E3779B97F4A7C15ull + 0x1234567ull) { next(); next(); }
+    uint64_t next()
+    {
+        uint64_t z = (s += 0x9E3779B97F4A7C15ull);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return z ^ (z >> 31);
+    }
+    double uni() { return (double) (next() >> 11) / 9007199254740992.0; }
+    int range (int lo, int hi) { return lo + (int) (uni() * (hi - lo + 1)); }   // inclusive
+    bool chance (double p) { return uni() < p; }
+    template <typename T> const T& pick (const std::vector<T>& v) { return v[(size_t) range (0, (int) v.size() - 1)]; }
+};
+inline uint32_t mix32 (uint32_t a, uint32_t b) { uint64_t z = ((uint64_t) a << 32) ^ b; Rng r (z); return (uint32_t) r.next(); }
+
+// ---------------------------------------------------------------- box types
+enum class BoxType { IntroHalf, IntroFull, Drop, SmallMini, Mini, Filler, Full, Outro, Empty };
+inline bool isBreak (BoxType t) { return t == BoxType::IntroHalf || t == BoxType::SmallMini || t == BoxType::Mini || t == BoxType::Filler || t == BoxType::Full; }
+inline bool isDropType (BoxType t) { return t == BoxType::IntroFull || t == BoxType::Drop || t == BoxType::Outro; }
+const char* typeName (BoxType);
+const char* typeId (BoxType);
+BoxType typeFromId (const std::string&);
+BoxType breakTypeForLength (int bars);   // 1-3 Small mini, 4-6 Mini, 7-12 Filler, 13+ Full
+
+// ---------------------------------------------------------------- sound roles and lanes
+enum class Role { Kick, KickThin, Snare, Clap, Toms, ClosedHat, OpenHat, Ride, GhostSnare, Rim, Shaker, Conga, Cowbell,
+                  Tambourine, MetalHit, Crash, Impact, Stab, Riser, RevCrash, Downlifter, Count };
+const char* roleName (Role);
+const char* roleId (Role);
+Role roleFromId (const std::string&);
+
+// breakdown lanes are fixed
+enum BreakLane { BK_Kick = 0, BK_KickThin, BK_Snare, BK_Clap, BK_Toms, BK_CHat, BK_OHat, BK_Crash, BK_Riser, BK_RevCrash, BK_Down, kNumBreakLanes };
+Role breakLaneRole (int lane);
+const char* breakLaneName (int lane);
+
+// drop lanes are editable in the lane manager
+struct DropLane
+{
+    int uid = 0;
+    std::string name;
+    Role role = Role::ClosedHat;
+    int note = 60;          // C3: plays a Simpler at the sample's own pitch
+    bool enabled = true;
+};
+std::vector<DropLane> defaultDropLanes();
+constexpr int kBaseNote = 60;
+
+struct Note
+{
+    int lane = 0;           // breakdown: BreakLane; drop: index into Song::dropLanes
+    double beat = 0.0;      // from the start of the box (or the song, for whole-song exports)
+    double len = 0.25;
+    int note = kBaseNote;
+    int vel = 100;
+};
+
+// ---------------------------------------------------------------- settings per box type
+enum class ParamType { Knob, Choice };
+struct ParamDef
+{
+    std::string key, label;
+    ParamType type;
+    double minV, maxV, def;
+    std::vector<std::string> choices;
+    std::string suffix;
+};
+const std::vector<ParamDef>& paramsFor (BoxType);
+const ParamDef* findParam (BoxType, const std::string& key);
+
+// ---------------------------------------------------------------- a box on the timeline
+struct Box
+{
+    int uid = 0;
+    BoxType type = BoxType::Drop;
+    int start = 0;          // bar index (0 = bar 1)
+    int len = 8;            // bars
+    bool pinned = false;    // type chosen by hand: it no longer follows the length
+    std::map<std::string, double> s;   // settings (missing = default)
+    uint32_t seed = 1;
+    std::vector<uint32_t> hist;        // dice history
+    int histPos = 0;
+    std::set<int> muted;               // lanes muted in this box
+    std::map<int, std::vector<Note>> locked;   // lanes locked: their notes are kept as they are
+
+    double get (const std::string& key) const;
+    int geti (const std::string& key) const { return (int) std::lround (get (key)); }
+    void set (const std::string& key, double v);
+    std::string choiceName (const std::string& key) const;
+    int end() const { return start + len; }
+};
+
+// a breakdown shape learned from a reference clip: one character per bar
+//   K full kick   k thin kick   . breathe   s silent   R roll   F fill   P pickups
+struct Shape
+{
+    std::string name;
+    std::string bars;
+};
+
+enum class Mode { None, Learn, File, Scratch };
+
+struct Song
+{
+    Mode mode = Mode::None;
+    double bpm = 150.0;
+    int bars = 0;                      // total length
+    int songStartBar = 1;              // the Ableton bar where song bar 1 sits
+    std::vector<Box> boxes;            // in order, back to back
+    std::vector<DropLane> dropLanes = defaultDropLanes();
+    std::string kickMap;               // learned: one char per bar (K full, k thin, . none, s silent)
+    std::vector<Shape> shapes;
+    int nextUid = 1;
+
+    bool scratch() const { return mode == Mode::Scratch; }
+    int indexOfUid (int uid) const;
+    int boxAtBar (int bar) const;
+};
+
+// ---------------------------------------------------------------- editing (keeps boxes back to back)
+void normalise (Song&);                                 // fixes starts, merges empty gaps, auto types, song length
+void autoType (Box&);                                   // break types follow length unless pinned
+int addBox (Song&, BoxType, int len, int atIndex = -1); // returns index
+bool fillEmpty (Song&, int index, BoxType);             // turn an empty gap into a box
+void resizeBox (Song&, int index, int newStart, int newEnd);
+void removeBox (Song&, int index);
+void moveBox (Song&, int from, int to);                 // scratch only: reorder
+int duplicateBox (Song&, int index);
+bool splitBox (Song&, int index, int atBar);
+bool mergeWithNext (Song&, int index);
+void setType (Song&, int index, BoxType);
+void applyTemplate (Song&, const std::string& name);
+const std::vector<std::string>& templateNames();
+
+// dice
+void diceNew (Box&);
+bool diceBack (Box&);
+bool diceForward (Box&);
+void initSeed (Box&, uint32_t seed);
+} // namespace bb

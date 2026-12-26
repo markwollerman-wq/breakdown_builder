@@ -1,0 +1,128 @@
+# Breakdown Builder (WOLLER): v1.0.0
+
+Breakdown Builder learns your track (or lets you build an arrangement from scratch), finds the drops and the breakdowns, and writes the drums for them as MIDI you drag into Ableton: builds, rolls, fake drops, fills and a full percussion arrangement for the drops.
+
+![Breakdown Builder](screenshot.png)
+
+## Three ways to start
+
+1. **Drop a file:** bounce your track (starting at bar 1) and drag the WAV onto the timeline, or use **DROP FILE...**. It's learned in a second or two.
+2. **Learn while playing:** put Breakdown Builder on your **Main**, press **LEARN**, then play the track in Ableton from its first bar. Recording starts on the next bar line. Press LEARN again (or stop Ableton) when it has played through.
+3. **Start from scratch:** pick a template (or Empty) and press **START FROM SCRATCH**. Drag parts from the palette onto the timeline, or click a part to add it after the selected box.
+
+The tempo comes from the kicks when learning, and from Ableton when building from scratch.
+
+## The timeline
+
+- **Red boxes are drops** (kick sections). Brighter means more energy, and the white line shows the energy level.
+- **Dark boxes are breakdowns.** A Full breakdown shows its plan in colour along the bottom: red for fake-drop kicks, pink for thin kicks, orange for rolls, yellow for fills and pickups, black for silent bars.
+- The small red marks along the top are the kicks it heard, bar by bar.
+- **Click** a box to edit it. **Drag an edge** to resize it bar by bar. In scratch mode, **drag a box** to reorder it.
+- **Right-click** a box to change its type, split it at a bar, merge it with the next box, duplicate it, delete it, or pin its type.
+- On a learned track the song length is fixed. Shrinking a box leaves an **empty space (+)**: click it, or drop a part on it, to add a box there.
+
+### How a track is read
+
+| Box | What it is |
+|---|---|
+| **Intro Half** | No kick from the start. Only the last 4 bars (8 for long intros) are the build zone. |
+| **Intro Full** | A DJ-friendly four-on-the-floor intro (scratch mode). |
+| **Drop** | A kick section. Drops joined by small minis count as one drop for the energy and phrasing. |
+| **Small Mini** | 1-3 bars without the kick |
+| **Mini** | 4-6 bars |
+| **Filler** | 7-12 bars |
+| **Full Breakdown** | 13 bars or more (32 by default from scratch) |
+| **Outro** | Ignored on a learned track; a DJ-friendly mix-out in scratch mode |
+
+A kick that comes back inside a breakdown for **under 4 bars**, or **under 8 bars and lighter than the real drops**, is a **fake drop**: it stays part of the breakdown. The last bar of an 8-bar drop phrase stays with the drop as its small mini, so breakdowns start on the right bar. If a box is wrong, resize, split or merge it.
+
+Breakdown types follow their length (stretch a Mini past 6 bars and it becomes a Filler). If you pick a type yourself, it stays fixed whatever the length.
+
+## Breakdowns (each one separate)
+
+Breakdown lanes: **Kick, Kick Thin, Snare, Clap, Toms, Closed Hat, Open Hat, Crash, Riser, Reverse Crash, Downlifter.**
+
+- **Small Mini / Mini:** *DnB fill* (a broken groove, then a fill) or *Mini build* (a quick roll). Style (Two-step, Amen, Half-time, Rolling 16ths, Broken, Tom groove), fill length and shape, ghost notes, swing, humanise, crash at start, space before the drop, pickup, crash on the drop.
+- **Filler:** impact, a pattern section, then a roll (length, lanes, speed, velocity ramp, pitch rise). **Pause** (default 0): turn it up for a pause before the drop, then stop-start cuts in the roll, then a half-bar pause before the final push. Pickup, and space before the drop.
+- **Full Breakdown:** the **EXTREME** knob. At **0** it's a simple breakdown: impact, breathe, one build, gap. As it goes up it adds heartbeat thin kicks, fake drops, alternating full and thin kick bars, broken kick patterns, a long accelerating roll, silent bars, and broken pickups into the drop. **100** is like your Restricted breakdown.
+  - **Fake Drops: Auto** follows your kicks when the learned track has its own kick returns inside the breakdown: it builds around them (crash on each return, rolls into them, the final build) and never writes kicks over them. With no kick returns, it writes fake drops itself. You can also choose *Write fake drops*, *Follow my kicks* or *Use shape*.
+  - **LEARN SHAPE...:** choose a WAV of a breakdown you like. Its shape (fake drops, thin bars, rolls, fills, silent bars, pickups) is learned and stretched to fit this box.
+  - **FX lanes:** a riser over the final build, a downlifter on the impact, and a reverse crash that **ends exactly on the drop**. If you load your own reverse crash sample, its length is used.
+  - **Kick Thin:** for the thin bars, put a high-passed copy of your kick on that track.
+- **Intro Half:** the build zone (auto, 4 or 8 bars), the build type (snare, clap, kick, hats or toms), what plays before it, plus pause, pickup and gap.
+
+**DICE** gives a new pattern with the same settings. **<** and **>** step back and forward through earlier results, so you never lose one you liked. **L** on a lane locks it: the dice changes everything else. **M** mutes a lane in this box.
+
+## Drops (the whole-song clips)
+
+Drop lanes: Closed Hat, Open Hat, Ride, Clap, Snare, Ghost Snare, Rim, Shaker, Conga/Bongo, Cowbell, Tambourine, Metal Hit, Toms, Crash, Impact and Screech Stab, plus **Kick** in scratch mode (a learned track already has its kick). **LANES** opens the lane manager: switch lanes on or off, rename them, change their sound type and MIDI note, reorder them, and add more percussion lanes.
+
+- **Layers come in** every 4, 8 or 16 bars, counted across the whole drop (drops joined by small minis count as one).
+- **Energy builds through the track:** moderate after the intro, rising to the **main drop** (the drop after the longest full breakdown) at 100%. Drops after it sit at 85%, and the outro is lighter. Set a box's energy yourself with Energy: Manual.
+- **Style:** Hard Techno, Industrial, Hard Groove or Schranz. Plus variation (pattern B after a break, and changes every 8 bars), fills at phrase ends and before breaks (snare runs, tom runs, hat drop-outs), screech stabs, swing and humanise.
+- **Per box:** mute lanes, lock lanes, and dice. Every change updates the whole-song clip.
+
+## Into Ableton
+
+- **Drop boxes:** each lane's red arrow drags out **one clip for the whole song, drops only**, with gaps where the breakdowns are. **Drop it at the bar the plugin shows** (song bar 1; normally Ableton bar 1).
+- **Breakdown boxes:** each lane drags out just that breakdown. Drop it at the bar shown (the box's first bar).
+- **DRAG ALL LANES:** every lane in one multi-track MIDI file. It's the whole song on a drop box, or this breakdown on a breakdown box. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
+- **DRAG ALL BREAKS:** every breakdown in the song in one file, one track per lane, from bar 1.
+- **Song bar 1 = Ableton bar** (top right): if your track doesn't start at bar 1 in your arrangement, set it here. Learning live sets it for you.
+- MIDI notes default to **C3 (60)**, which plays a Simpler at the sample's own pitch. Toms and rolls with *Roll Rise* move up and down from there. Change a drop lane's note in the lane manager.
+- MIDI files are saved in `~/Music/WOLLER/Breakdown Builder/MIDI/<track>` and never overwrite each other.
+
+## Preview
+
+- Every lane plays a **built-in sound**, or **your sample**: drop a WAV on the lane's name, or click the name to load or clear one.
+- **PREVIEW BOX** plays the selected box. **LOOP** repeats it, with changes swapping in as you make them. **S** solos a lane.
+- **TRACK UNDER** plays your learned track underneath, at this box's place in the song.
+- **PLAY WITH ABLETON:** when Ableton plays, the whole song's MIDI (drops and breakdowns) plays in time with your arrangement.
+
+Your Ableton set remembers everything: the timeline, every box's settings and dice history, locks and mutes, lanes, shapes and samples (stored inside the set). The track audio for TRACK UNDER is reloaded from its file if it's still there.
+
+## Get the Mac plugin (GitHub build)
+
+1. Create a new **private** GitHub repository, for example `BreakdownBuilder`.
+2. Click **uploading an existing file** and drag in everything *inside* this folder (`Source`, `Tools`, `CMakeLists.txt`, `README.md`, `screenshot.png`), not the folder itself. Commit.
+3. The browser skips the hidden `.github` folder, so add the build script by hand: **Add file → Create new file**, named exactly `.github/workflows/build.yml`. Paste in the contents of the separate `build.yml` file and commit.
+4. Open **Actions** and wait for the green check (about 10-15 minutes). The **Package** step should say `Architectures: x86_64 arm64` and `Universal build OK`. If the plugin isn't universal, the build stops there with a red cross.
+5. Download **BreakdownBuilder-macOS**, unzip it, then double-click **BreakdownBuilder-VST3-mac.zip**. If the artifact download times out, the same zip is under **Code → Releases**.
+6. If GitHub has no free Mac ("not acquired by runner" or "capacity"), click **Re-run failed jobs**. If it keeps failing, change `runs-on: macos-latest` to `runs-on: macos-15-intel`; the result is still universal.
+
+## Install on your Mac
+
+1. Move **Breakdown Builder.vst3** into `~/Library/Audio/Plug-Ins/VST3/`.
+2. In Terminal, unblock it, then check that it's universal (this should print `x86_64 arm64`):
+   ```
+   xattr -cr ~/Library/Audio/Plug-Ins/VST3/"Breakdown Builder.vst3"
+   lipo -archs ~/Library/Audio/Plug-Ins/VST3/"Breakdown Builder.vst3/Contents/MacOS/Breakdown Builder"
+   ```
+3. Quit Ableton (Cmd+Q) and reopen it. In **Settings → Plug-Ins**, hold **Option** and click **Rescan**. It appears under **Plug-Ins → WOLLER → Breakdown Builder**, with **v1.0.0** in its top-left corner.
+
+**If Ableton won't load it,** check Ableton's log before changing anything:
+```
+grep -i "breakdown builder" ~/Library/Preferences/Ableton/Live*/Log.txt | tail -30
+```
+
+## Build and test locally
+
+You need CMake 3.22+ and a C++17 compiler (Xcode on a Mac). JUCE 8.0.4 downloads automatically.
+```
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --target BreakdownBuilder_VST3
+```
+Engine tests (detection, every generator and setting, editing, sounds, a render-and-learn-back round trip). The WAVs are optional:
+```
+g++ -O2 -std=c++17 -ISource -ITools Tools/EngineTest.cpp Source/Model.cpp Source/Analyzer.cpp Source/Generator.cpp Source/Synth.cpp -o EngineTest
+./EngineTest [full_track.wav] [8bar_breakdown.wav] [40bar_breakdown.wav]
+```
+Plugin tests: add `-DBB_BUILD_TESTS=ON`, then run `BbTest out full_track.wav [8bar.wav 40bar.wav]`. It checks learning from a file and live, MIDI files, preview (box, track under, with Ableton), samples, shapes, dice, scratch mode, and saving and reopening the set, then saves screenshots.
+
+## Versions
+
+- **v1.0.0:** First release. Learning from a file or live, start from scratch with templates and a parts palette, timeline editing, every breakdown type with Extreme, follow-your-kicks and learned shapes, dice with history, lane lock and mute, the drop arrangement with energy building to the main drop, the lane manager, whole-song and per-breakdown MIDI drags, built-in sounds or your samples, and preview with your track underneath or in time with Ableton.
+
+## Licence note
+
+Built with JUCE (AGPLv3 or JUCE's commercial licences). It's fine for personal use; check JUCE's licence before selling it.

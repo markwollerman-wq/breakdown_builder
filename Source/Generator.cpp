@@ -1,0 +1,947 @@
+// Breakdown Builder (WOLLER) - pattern generators.
+#include "Generator.h"
+#include <cmath>
+#include <functional>
+
+namespace bb
+{
+namespace
+{
+// ================================================================ helpers
+struct Out
+{
+    std::vector<Note> v;
+    void add (int lane, double beat, int vel, double len = 0.25, int note = kBaseNote)
+    {
+        if (beat < -1e-9) return;
+        Note n;
+        n.lane = lane;
+        n.beat = beat;
+        n.len = std::max (0.05, len);
+        n.vel = std::clamp (vel, 1, 127);
+        n.note = std::clamp (note, 0, 127);
+        v.push_back (n);
+    }
+    void removeIf (const std::function<bool (const Note&)>& f) { v.erase (std::remove_if (v.begin(), v.end(), f), v.end()); }
+};
+
+double gapBeatsOf (const Box& b)
+{
+    static const double g[5] = { 0.0, 0.25, 0.5, 1.0, 2.0 };
+    return g[std::clamp (b.geti ("gap"), 0, 4)];
+}
+
+int lerpi (double a, double b, double x) { return (int) std::lround (a + (b - a) * std::clamp (x, 0.0, 1.0)); }
+
+// roll segments: (start beat, interval). Boundaries snap to the beat so the grid stays tight.
+std::vector<std::pair<double, double>> curveSegs (int curve, double from, double to)
+{
+    const double len = to - from;
+    auto snap = [&] (double f) { return from + std::round (len * f); };
+    std::vector<std::pair<double, double>> s;
+    if (len <= 2.0) return { { from, 0.25 }, { snap (0.5), 0.125 } };
+    if (len <= 4.0) return { { from, 0.5 }, { snap (0.5), 0.25 }, { snap (0.75), 0.125 } };
+    switch (curve)
+    {
+        case 1:  s = { { from, 0.5 }, { snap (0.4), 0.25 }, { snap (0.8), 0.125 } }; break;                  // fast
+        case 2:  s = { { from, 1.0 }, { snap (0.5), 0.5 }, { snap (0.8), 0.25 } }; break;                    // slow
+        default: s = { { from, 1.0 }, { snap (0.5), 0.5 }, { snap (0.75), 0.25 }, { snap (0.9), 0.125 } };  // standard
+    }
+    return s;
+}
+
+// 8ths for most of it, 16ths in the last two bars, 32nds on the last beat (the Restricted roll)
+std::vector<std::pair<double, double>> longRollSegs (double from, double to)
+{
+    const double len = to - from;
+    if (len <= 8.0) return curveSegs (0, from, to);
+    return { { from, 0.5 }, { to - 8.0, 0.25 }, { to - 1.0, 0.125 } };
+}
+
+void roll (Out& o, const std::vector<int>& lanes, double from, double to, const std::vector<std::pair<double, double>>& segs, int v0, int v1, double rise)
+{
+    if (to <= from) return;
+    for (size_t k = 0; k < segs.size(); ++k)
+    {
+        const double a = std::max (from, segs[k].first), b = k + 1 < segs.size() ? segs[k + 1].first : to, iv = segs[k].second;
+        for (double p = a; p < b - 1e-6; p += iv)
+        {
+            const double x = (p - from) / (to - from);
+            const int vel = lerpi (v0, v1, x);
+            const int note = kBaseNote + (int) std::lround (rise * x);
+            for (size_t li = 0; li < lanes.size(); ++li)
+                o.add (lanes[li], p, li == 0 ? vel : vel - 12, std::min (iv, 0.25), lanes[li] == BK_Toms ? note - 5 + (int) ((1.0 - x) * 10) % 3 : note);
+        }
+    }
+}
+
+std::vector<int> rollLanes (int sel)
+{
+    switch (sel)
+    {
+        case 0: return { BK_Snare };
+        case 1: return { BK_Clap };
+        case 2: return { BK_Snare, BK_Clap };
+        case 3: return { BK_Snare, BK_Kick };
+        default: return { BK_Snare, BK_Clap, BK_Kick };
+    }
+}
+
+void pickup (Out& o, int kind, double T, double gap)
+{
+    const double end = T - gap;
+    if (kind == 1) o.add (BK_Kick, end - 0.5, 118, 0.25);
+    else if (kind == 2) { o.add (BK_Kick, end - 0.75, 112, 0.25); o.add (BK_Kick, end - 0.5, 120, 0.25); }
+}
+
+// common last steps for every breakdown: pause knob, space before the drop, crash on the drop, swing, humanise
+void finishBreak (Out& o, const Box& b, double T, Rng& rng, double rollStart, const std::vector<int>& rollL)
+{
+    double gap = gapBeatsOf (b);
+    const double pause = b.get ("pause") / 100.0;
+    if (pause >= 0.2) gap = std::max (gap, pause >= 0.35 ? 1.0 : 0.5);   // a pause right before the drop
+    if (pause >= 0.45 && rollStart >= 0.0)
+    {
+        // stop-start: the roll cuts out on beat 4 of each of its last two bars (not the final bar)
+        for (double barStart = std::max (rollStart, T - 12.0); barStart < T - 4.0 - 1e-6; barStart += 4.0)
+        {
+            const double a = barStart + 3.0, e = barStart + 4.0;
+            o.removeIf ([&] (const Note& n) { return std::find (rollL.begin(), rollL.end(), n.lane) != rollL.end() && n.beat >= a && n.beat < e; });
+        }
+    }
+    if (pause >= 0.7 && T >= 8.0)
+    {
+        // pause before the final push: half a bar of silence, then the last bar bursts back in
+        const double a = T - 6.0, e = T - 4.0;
+        o.removeIf ([&] (const Note& n) { return n.lane != BK_Riser && n.lane != BK_RevCrash && n.lane != BK_Down && n.beat >= a && n.beat < e; });
+    }
+    const double end = T - gap;
+    o.removeIf ([&] (const Note& n) { return n.lane != BK_Riser && n.lane != BK_Down && n.beat >= end - 1e-6 && ! (n.lane == BK_Crash && n.beat >= T - 1e-6); });
+    for (auto& n : o.v)
+        if (n.beat < end && n.beat + n.len > end && n.lane != BK_Down) n.len = std::max (0.05, end - n.beat);
+    if (b.geti ("crashDrop") == 1) o.add (BK_Crash, T, 120, 1.0);
+    const double swing = b.get ("swing") / 100.0, hum = b.get ("humanize") / 100.0;
+    for (auto& n : o.v)
+    {
+        if (n.lane == BK_Crash || n.lane >= BK_Riser) continue;
+        const double frac = n.beat - std::floor (n.beat);
+        if (swing > 0 && (std::abs (frac - 0.25) < 1e-6 || std::abs (frac - 0.75) < 1e-6)) n.beat += swing * 0.25 * 0.66;
+        if (hum > 0)
+        {
+            n.vel = std::clamp (n.vel + (int) std::lround ((rng.uni() - 0.5) * 2.0 * hum * 16.0), 1, 127);
+            if (n.lane != BK_Kick && n.beat > 0.01) n.beat += (rng.uni() - 0.5) * 2.0 * hum * 0.012;
+        }
+    }
+}
+
+// ================================================================ Small mini / Mini
+struct Groove { const char* k; const char* s; const char* h; const char* t; };
+const Groove& grooveFor (int style)
+{
+    static const Groove g[6] = {
+        { "x.........x.....", "....x.......x...", "x.x.x.x.x.x.x.x.", "................" },   // two-step
+        { "x.x.......xx....", "....x..g.g..x..g", "x.x.x.x.x.x.x.x.", "................" },   // amen
+        { "x.....x.........", "........x.....g.", "x...x...x...x...", "................" },   // half-time
+        { "x.....x...x.....", "..g.x....g..x.g.", "xxxxxxxxxxxxxxxx", "................" },   // rolling 16ths
+        { "x..x....x.x.....", "....x..x....x...", "..x...x...x...x.", "................" },   // broken
+        { "x.......x.......", "....x.......x...", "x...x...x...x...", "..x..x....x..x.." },   // tom groove
+    };
+    return g[std::clamp (style, 0, 5)];
+}
+
+void genMini (Out& o, const Box& b, Rng& rng, bool small)
+{
+    const double T = b.len * 4.0;
+    static const double fillOpt[3] = { 2.0, 4.0, 8.0 };
+    double fill = std::min (fillOpt[std::clamp (b.geti ("fillLen"), 0, 2)], T);
+    if (small && b.len == 1 && b.geti ("fillLen") >= 1) fill = T;
+    const double fillStart = T - fill;
+    if (b.geti ("crashStart") == 1) o.add (BK_Crash, 0.0, 115, 1.0);
+    const double ghosts = b.get ("ghosts") / 100.0;
+    if (b.geti ("mode") == 0)
+    {
+        const Groove& g = grooveFor (b.geti ("style"));
+        for (int bar = 0; bar * 4.0 < fillStart - 1e-6; ++bar)
+        {
+            const bool varBar = rng.chance (0.35);
+            for (int st = 0; st < 16; ++st)
+            {
+                const double beat = bar * 4.0 + st * 0.25;
+                if (beat >= fillStart - 1e-6) break;
+                const int hv = (st % 4 == 0) ? 92 : 72;
+                if (g.k[st] == 'x' && ! (varBar && st == 10 && rng.chance (0.5))) o.add (BK_Kick, beat, 118);
+                if (g.s[st] == 'x') o.add (BK_Snare, beat, 112);
+                if (g.s[st] == 'g' && rng.chance (0.3 + 0.7 * ghosts)) o.add (BK_Snare, beat, 42 + rng.range (0, 14));
+                if (g.h[st] == 'x') o.add (BK_CHat, beat, hv + rng.range (-6, 6));
+                if (g.t[st] == 'x') o.add (BK_Toms, beat, 96, 0.25, kBaseNote + (st < 8 ? 3 : -4));
+                // extra ghost notes on the offbeat 16ths
+                if (g.s[st] == '.' && st % 2 == 1 && rng.chance (ghosts * 0.22)) o.add (BK_Snare, beat, 38 + rng.range (0, 12));
+            }
+            if (varBar && rng.chance (0.5)) o.add (BK_Kick, bar * 4.0 + 3.5, 100);
+        }
+        // the fill
+        const int shape = b.geti ("fillShape");
+        for (double p = fillStart; p < T - 1e-6; p += 0.25)
+        {
+            const double x = fill > 0 ? (p - fillStart) / fill : 1.0;
+            const int vel = lerpi (70, 127, x);
+            const int i16 = (int) std::lround ((p - fillStart) / 0.25);
+            switch (shape)
+            {
+                case 1: o.add (i16 % 2 == 0 ? BK_Kick : BK_Snare, p, vel); break;
+                case 2:
+                    if (i16 % 2 == 0) { o.add (BK_Snare, std::max (0.0, p - 0.06), 50); o.add (BK_Snare, p, vel); }
+                    else if (x > 0.6) o.add (BK_Snare, p, vel - 10);
+                    break;
+                case 3: o.add (BK_Toms, p, vel, 0.25, kBaseNote + 7 - (int) std::lround (x * 12.0)); break;
+                default: o.add (BK_Snare, p, (i16 % 4 == 0) ? std::min (127, vel + 8) : vel); break;
+            }
+        }
+        if (fill >= 2.0 && shape != 3) roll (o, { BK_Snare }, T - 1.0, T, { { T - 1.0, 0.125 } }, 100, 127, 0.0);
+        if (fill >= 4.0) o.add (BK_Kick, fillStart, 118);
+    }
+    else
+    {
+        // mini build: a quick roll in the last 1-2 bars
+        const double rl = std::min (T, b.len >= 3 ? 8.0 : 4.0);
+        roll (o, { BK_Snare, BK_Clap }, T - rl, T, curveSegs (0, T - rl, T), 64, 127, 0.0);
+        if (T - rl > 0)
+            for (double p = 0.5; p < T - rl; p += 1.0) o.add (BK_CHat, p, 70);
+    }
+    pickup (o, b.geti ("pickup"), T, gapBeatsOf (b));
+    finishBreak (o, b, T, rng, -1.0, {});
+}
+
+// ================================================================ Filler
+void genFiller (Out& o, const Box& b, Rng& rng)
+{
+    const double T = b.len * 4.0;
+    static const int rlOpt[3] = { 2, 4, 6 };
+    const int R = std::max (1, std::min (rlOpt[std::clamp (b.geti ("rollLen"), 0, 2)], b.len - 1));
+    const double rollStart = T - R * 4.0;
+    if (b.geti ("crashStart") == 1) { o.add (BK_Crash, 0.0, 118, 1.0); o.add (BK_Kick, 0.0, 120); }
+    const int pat = b.geti ("pattern");
+    for (double bar = 4.0; bar < rollStart - 1e-6; bar += 4.0)
+    {
+        if (pat == 1 || pat == 3)
+        {
+            for (double p = 0.5; p < 4.0; p += 1.0) o.add (BK_CHat, bar + p, 74 + rng.range (-5, 5));
+            if (((int) (bar / 4.0)) % 2 == 1) o.add (BK_OHat, bar + 3.5, 80, 0.5);
+        }
+        if (pat == 2 || pat == 3) { o.add (BK_Clap, bar + 1.0, 105); o.add (BK_Clap, bar + 3.0, 110); }
+    }
+    const auto lanes = rollLanes (b.geti ("rollLanes"));
+    const int v0 = 127 - (int) std::lround (b.get ("velRamp") * 0.9);
+    roll (o, lanes, rollStart, T, curveSegs (b.geti ("rollCurve"), rollStart, T), v0, 127, b.get ("rise"));
+    if (b.geti ("rollLanes") == 4)   // everything: toms run down on the last beat
+        for (int i = 0; i < 4; ++i) o.add (BK_Toms, T - 1.0 + i * 0.25, 115, 0.25, kBaseNote + 5 - i * 3);
+    pickup (o, b.geti ("pickup"), T, gapBeatsOf (b));
+    finishBreak (o, b, T, rng, rollStart, lanes);
+}
+
+// ================================================================ Full breakdown
+// the plan is one character per bar: I impact, . breathe, K fake-drop kick, k thin kick, b broken kick,
+// s silent, R roll, F fill, P broken pickups
+std::string writeLayout (const Box& b, Rng& rng)
+{
+    const int L = b.len;
+    const double e = b.get ("extreme") / 100.0;
+    std::string lay ((size_t) L, '.');
+    lay[0] = 'I';
+    if (L < 3) return lay;
+    static const int rlOpt[5] = { 0, 2, 4, 6, 8 };
+    int R = rlOpt[std::clamp (b.geti ("rollLen"), 0, 4)];
+    if (R == 0) R = std::max (2, (int) std::lround (2.0 + 6.0 * e));
+    if (L >= 16 && R % 2) ++R;
+    R = std::min (R, std::max (1, L / 3));
+    struct Tok { char c; int n; };
+    std::vector<Tok> seq;   // in playing order, ends at the drop
+    int firstReturn = 0, altPairs = 0, fake2 = 0;
+    bool fill = false, thinTail = false, silent1 = false, silent2 = false;
+    int P = e >= 0.75 ? 2 : 0;
+    if (e >= 0.45) firstReturn = e >= 0.9 ? rng.range (5, 7) : rng.range (2, 4);
+    if (e >= 0.6) fill = rng.chance (0.4 + 0.6 * e);
+    if (e >= 0.75) { altPairs = rng.range (2, 4); fake2 = rng.range (2, 3); silent1 = true; }
+    if (e >= 0.9) { thinTail = true; silent2 = true; }
+    const bool altFirst = e >= 0.75 && rng.chance (0.35);
+    const int minBreathe = std::max (2, (int) (L * 0.2));
+    auto need = [&] { return firstReturn + (fill ? 1 : 0) + altPairs * 2 + R + (silent1 ? 1 : 0) + fake2 + (silent2 ? 1 : 0) + (thinTail ? 2 : 0) + P; };
+    while (need() > L - 1 - minBreathe)
+    {
+        if (altPairs > 1) --altPairs;
+        else if (firstReturn > 2) --firstReturn;
+        else if (R > 2) --R;
+        else if (thinTail) { thinTail = false; silent2 = false; }
+        else if (altPairs > 0) altPairs = 0;
+        else if (fill) fill = false;
+        else if (fake2 > 0) { fake2 = 0; silent1 = false; }
+        else if (firstReturn > 0) firstReturn = 0;
+        else if (P > 1) --P;
+        else if (R > 1) --R;
+        else break;
+    }
+    auto pushReturn = [&] (int n, bool brokenEnd)
+    {
+        for (int i = 0; i < n; ++i) seq.push_back ({ (brokenEnd && n >= 4 && i >= n - 2 && rng.chance (0.6)) ? 'b' : 'K', 1 });
+    };
+    auto pushAlt = [&] { for (int i = 0; i < altPairs; ++i) { seq.push_back ({ 'K', 1 }); seq.push_back ({ 'k', 1 }); } };
+    if (altFirst) pushAlt();
+    if (firstReturn > 0) pushReturn (firstReturn, e >= 0.75);
+    if (fill) seq.push_back ({ 'F', 1 });
+    if (! altFirst) pushAlt();
+    seq.push_back ({ 'R', R });
+    if (silent1) seq.push_back ({ 's', 1 });
+    if (fake2 > 0) pushReturn (fake2, false);
+    if (silent2) seq.push_back ({ 's', 1 });
+    if (thinTail) { seq.push_back ({ 'k', 1 }); seq.push_back ({ 'b', 1 }); }
+    if (P > 0) seq.push_back ({ 'P', P });
+    int total = 0;
+    for (auto& t : seq) total += t.n;
+    int pos = std::max (1, L - total);
+    for (auto& t : seq)
+        for (int i = 0; i < t.n && pos < L; ++i) lay[(size_t) pos++] = t.c;
+    return lay;
+}
+
+std::string followLayout (const Box& b, const std::string& kick, Rng&)
+{
+    const int L = b.len;
+    const double e = b.get ("extreme") / 100.0;
+    std::string lay ((size_t) L, '.');
+    for (int i = 0; i < L && i < (int) kick.size(); ++i)
+    {
+        const char c = kick[(size_t) i];
+        lay[(size_t) i] = (c == 'K' || c == 'k') ? c : c == 's' ? 's' : '.';
+    }
+    lay[0] = (lay[0] == 'K' || lay[0] == 'k') ? lay[0] : 'I';
+    // a fill or short roll into each of your kick returns
+    for (int i = 2; i < L; ++i)
+        if ((lay[(size_t) i] == 'K' || lay[(size_t) i] == 'k') && lay[(size_t) i - 1] == '.') lay[(size_t) i - 1] = e >= 0.5 ? 'R' : 'F';
+    // the final build into the drop, over bars that are free
+    static const int rlOpt[5] = { 0, 2, 4, 6, 8 };
+    int R = rlOpt[std::clamp (b.geti ("rollLen"), 0, 4)];
+    if (R == 0) R = std::max (2, (int) std::lround (2.0 + 4.0 * e));
+    const int P = e >= 0.75 ? 2 : 0;
+    for (int i = L - 1, placedP = 0, placedR = 0; i >= 1 && placedR < R; --i)
+    {
+        if (lay[(size_t) i] != '.' && lay[(size_t) i] != 'F') { if (placedR > 0) break; else continue; }
+        if (placedP < P) { lay[(size_t) i] = 'P'; ++placedP; }
+        else { lay[(size_t) i] = 'R'; ++placedR; }
+    }
+    return lay;
+}
+
+std::string shapeLayout (const Box& b, const Shape& sh)
+{
+    const int L = b.len;
+    std::string lay ((size_t) L, '.');
+    if (sh.bars.empty()) return lay;
+    const int n = (int) sh.bars.size();
+    for (int i = 0; i < L; ++i)
+    {
+        // the start and the end of the shape stay put; the middle stretches
+        int j;
+        if (i < std::min (8, L / 4)) j = std::min (i, n - 1);
+        else if (L - i <= std::min (n / 2, L / 2)) j = n - (L - i);
+        else j = (int) std::lround ((double) i * (n - 1) / std::max (1, L - 1));
+        lay[(size_t) i] = sh.bars[(size_t) std::clamp (j, 0, n - 1)];
+    }
+    if (lay[0] == '.' || lay[0] == 's') lay[0] = 'I';
+    return lay;
+}
+
+void renderLayout (Out& o, const Box& b, const std::string& lay, bool followKicks, Rng& rng, const GenOptions& opt)
+{
+    const int L = b.len;
+    const double T = L * 4.0, e = b.get ("extreme") / 100.0;
+    const auto lanes = rollLanes (b.geti ("rollLanes"));
+    const int v0 = 127 - (int) std::lround (b.get ("velRamp") * 0.9);
+    const double rise = b.get ("rise");
+    auto isKickBar = [&] (int i) { return i >= 0 && i < L && (lay[(size_t) i] == 'K' || lay[(size_t) i] == 'k' || lay[(size_t) i] == 'b'); };
+    double lastRollStart = -1.0;
+    for (int i = 0; i < L; ++i)
+    {
+        const char c = lay[(size_t) i];
+        const double bar = i * 4.0;
+        switch (c)
+        {
+            case 'I':
+                if (b.geti ("crashStart") == 1) o.add (BK_Crash, bar, 118, 1.0);
+                if (! followKicks) o.add (BK_Kick, bar, 120);
+                if (b.geti ("fx") == 1) o.add (BK_Down, bar, 100, 4.0);
+                break;
+            case 'K':
+                if (! isKickBar (i - 1)) o.add (BK_Crash, bar, 112, 1.0);
+                if (! followKicks) for (int k = 0; k < 4; ++k) o.add (BK_Kick, bar + k, 118);
+                if (e >= 0.5) for (int k = 0; k < 4; ++k) o.add (BK_CHat, bar + k + 0.5, 76);
+                break;
+            case 'k':
+                if (! isKickBar (i - 1)) o.add (BK_Crash, bar, 100, 1.0);
+                if (! followKicks)
+                {
+                    for (int k = 0; k < 4; ++k) o.add (BK_KickThin, bar + k, 108);
+                    o.add (BK_Kick, bar + 3.75, 88);   // low pickup into the next bar
+                }
+                break;
+            case 'b':
+                if (! followKicks)
+                {
+                    int a = rng.range (0, 3), bb2 = (a + rng.range (1, 3)) % 4;
+                    o.add (BK_Kick, bar + a, 116);
+                    o.add (BK_Kick, bar + bb2, 116);
+                    if (rng.chance (0.5)) o.add (BK_Snare, bar + 2.5, 96);
+                }
+                break;
+            case 'F':
+            {
+                static const std::vector<double> cand { 1.75, 2.5, 2.75, 3.0, 3.25, 3.5, 3.75 };
+                const int nHits = rng.range (4, 5);
+                for (int h = 0; h < nHits; ++h)
+                {
+                    const double p = cand[(size_t) rng.range (0, (int) cand.size() - 1)];
+                    o.add (rng.chance (0.6) ? BK_Snare : BK_Kick, bar + p, 96 + rng.range (0, 25));
+                }
+                break;
+            }
+            case 'R':
+                if (i == 0 || lay[(size_t) i - 1] != 'R')
+                {
+                    int j = i;
+                    while (j < L && lay[(size_t) j] == 'R') ++j;
+                    const double a = bar, z = j * 4.0;
+                    roll (o, lanes, a, z, e >= 0.6 ? longRollSegs (a, z) : curveSegs (0, a, z), v0, 127, rise);
+                    lastRollStart = a;
+                }
+                break;
+            case 'P':
+            {
+                const bool last = i == L - 1 || lay[(size_t) i + 1] != 'P';
+                const int nHits = last ? rng.range (5, 6) : rng.range (2, 3);
+                static const std::vector<double> pos { 0.75, 1.25, 1.75, 2.25, 2.5, 2.75, 3.0, 3.25, 3.5 };
+                static const int laneSet[4] = { BK_Kick, BK_Snare, BK_Clap, BK_KickThin };
+                for (int h = 0; h < nHits; ++h) o.add (laneSet[rng.range (0, 3)], bar + pos[(size_t) rng.range (0, (int) pos.size() - 1)], 98 + rng.range (0, 26));
+                break;
+            }
+            case 's':
+                break;
+            default:   // breathe
+                if (e >= 0.25 && (i + 1) % 4 == 0 && ! followKicks) o.add (BK_KickThin, bar + 3.75, 72);
+                break;
+        }
+        // strip-down hats over the first two bars
+        if (b.geti ("hats") == 1 && i < 2 && (c == 'I' || c == '.'))
+            for (int s16 = 0; s16 < 16; ++s16)
+            {
+                const double x = (i * 16 + s16) / 32.0;
+                o.add (BK_CHat, bar + s16 * 0.25, lerpi (88, 18, x) + (s16 % 2 ? -10 : 0));
+            }
+    }
+    const double gap = gapBeatsOf (b);
+    if (b.geti ("fx") == 1)
+    {
+        // riser over the final roll; reverse crash ends exactly where the drop (or the gap) starts
+        double rStart = lastRollStart >= 0 ? lastRollStart : std::max (0.0, T - 16.0);
+        o.add (BK_Riser, rStart, 100, std::max (1.0, T - gap - rStart));
+        o.add (BK_RevCrash, std::max (0.0, T - gap - opt.revCrashBeats), 110, opt.revCrashBeats);
+    }
+    bool hasP = false;
+    for (int i = std::max (0, L - 2); i < L; ++i) hasP = hasP || lay[(size_t) i] == 'P';
+    if (! hasP) pickup (o, b.geti ("pickup"), T, gap);
+    finishBreak (o, b, T, rng, lastRollStart, lanes);
+}
+
+// ================================================================ Intro Half
+void genIntroHalf (Out& o, const Box& b, Rng& rng)
+{
+    const double T = b.len * 4.0;
+    int zone = b.geti ("buildZone") == 1 ? 4 : b.geti ("buildZone") == 2 ? 8 : (b.len >= 12 ? 8 : 4);
+    zone = std::min (zone, b.len);
+    const double z0 = T - zone * 4.0;
+    const int before = b.geti ("before");
+    for (double bar = std::max (0.0, std::floor (b.len / 2.0) * 4.0); bar < z0 - 1e-6; bar += 4.0)
+    {
+        if (before >= 1) for (double p = 0.5; p < 4.0; p += 1.0) o.add (BK_CHat, bar + p, 70 + rng.range (-5, 5));
+        if (before == 2) { o.add (BK_Clap, bar + 1.0, 100); o.add (BK_Clap, bar + 3.0, 104); }
+    }
+    if (b.geti ("crashZone") == 1) o.add (BK_Crash, z0, 112, 1.0);
+    const int v0 = 127 - (int) std::lround (b.get ("velRamp") * 0.9);
+    const double rise = b.get ("rise");
+    const auto segs = curveSegs (b.geti ("rollCurve"), z0, T);
+    std::vector<int> lanes;
+    switch (b.geti ("buildType"))
+    {
+        case 1: lanes = { BK_Clap }; roll (o, lanes, z0, T, segs, v0, 127, rise); break;
+        case 2: lanes = { BK_Kick }; roll (o, lanes, z0, T, segs, v0, 127, rise); break;
+        case 3:
+            lanes = { BK_CHat };
+            roll (o, lanes, z0, T, { { z0, 0.5 }, { z0 + std::round ((T - z0) * 0.5), 0.25 } }, 50, 120, 0.0);
+            for (double p = z0 + 0.5; p < T; p += 1.0) o.add (BK_OHat, p, lerpi (50, 110, (p - z0) / (T - z0)), 0.5);
+            break;
+        case 4:
+            lanes = { BK_Snare };
+            roll (o, lanes, z0, T - 4.0, curveSegs (b.geti ("rollCurve"), z0, T - 4.0), v0, 120, rise);
+            for (double p = T - 4.0; p < T; p += 0.25) o.add (BK_Toms, p, lerpi (90, 127, (p - (T - 4.0)) / 4.0), 0.25, kBaseNote + 7 - (int) ((p - (T - 4.0)) * 3.0));
+            break;
+        default: lanes = { BK_Snare }; roll (o, lanes, z0, T, segs, v0, 127, rise); break;
+    }
+    pickup (o, b.geti ("pickup"), T, gapBeatsOf (b));
+    finishBreak (o, b, T, rng, z0, lanes);
+}
+
+// ================================================================ drops
+struct Tier { int tier; double thr; };
+Tier tierFor (Role r, int style)
+{
+    const bool ind = style == 1, groove = style == 2, schranz = style == 3;
+    switch ((int) r)
+    {
+        case (int) Role::Kick:       return { 0, 0.0 };
+        case (int) Role::ClosedHat:  return { 0, 0.0 };
+        case (int) Role::Clap:       return { 0, 0.0 };
+        case (int) Role::OpenHat:    return { 1, 0.3 };
+        case (int) Role::Rim:        return { 1, ind ? 0.3 : 0.4 };
+        case (int) Role::Shaker:     return { 1, groove ? 0.3 : 0.45 };
+        case (int) Role::Ride:       return { 2, schranz ? 0.4 : 0.55 };
+        case (int) Role::GhostSnare: return { 2, 0.5 };
+        case (int) Role::Conga:      return { 2, groove ? 0.4 : 0.65 };
+        case (int) Role::Tambourine: return { 3, groove ? 0.5 : 0.7 };
+        case (int) Role::Cowbell:    return { 3, groove ? 0.6 : 0.8 };
+        case (int) Role::MetalHit:   return { 3, ind ? 0.4 : 0.6 };
+        case (int) Role::Stab:       return { 3, 0.5 };
+        case (int) Role::Snare:      return { 2, 0.85 };
+        default:               return { 0, 0.0 };
+    }
+}
+
+struct Ctx
+{
+    double energy = 0.7;
+    int groupOffset = 0, groupLen = 8, indexInGroup = 0;
+    bool afterBreak = false, afterBigBreak = false, beforeBreak = false, isMain = false, scratch = false;
+};
+
+// 16-step pattern for one role in one bar. vel: x accent, o normal, g ghost
+const char* patternFor (Role r, int style, int variant, double energy)
+{
+    const bool B = variant % 2 == 1;
+    switch ((int) r)
+    {
+        case (int) Role::Kick: return "x...x...x...x...";
+        case (int) Role::ClosedHat:
+            if (style == 3) return B ? "goxogoxxgoxogoxo" : "goxogoxogoxogoxo";
+            if (style == 1) return B ? "..x.o.x...x.o.xo" : "..x...x.o.x...xo";
+            if (style == 2) return B ? "o.xoo.xoo.xoo.xg" : "o.xo..xoo.xo..xo";
+            return (B || energy > 0.85) ? "goxogoxogoxogoxo" : "..x...x...x...x.";
+        case (int) Role::OpenHat:    return B ? "..x...x...x...x." : "..x.......x.....";
+        case (int) Role::Ride:       return B ? "..x...x...x...x." : "o.o.o.o.o.o.o.o.";
+        case (int) Role::Clap:
+            if (style == 3 && energy > 0.8) return B ? "....x.......x..x" : "....x.......x...";
+            if (style == 2) return B ? "....x.......x.g." : "....x.......x...";
+            return B ? "....x.......x..g" : "....x.......x...";
+        case (int) Role::Snare:      return "............x...";
+        case (int) Role::Rim:        return B ? "...o..o..o....o." : ".o....o...o..o..";
+        case (int) Role::Shaker:     return "gogogogogogogogo";
+        case (int) Role::Conga:      return B ? "o..o..o...o.o..." : "..o..o....o..o..";
+        case (int) Role::Cowbell:    return B ? ".......o.....o.." : "...o......o.....";
+        case (int) Role::Tambourine: return "..o...o...o...o.";
+        default:               return "................";
+    }
+}
+
+void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
+{
+    const int style = b.geti ("style");
+    const double e = c.energy, variation = b.get ("variation") / 100.0, fills = b.get ("fills") / 100.0, stabs = b.get ("stabs") / 100.0;
+    static const int rates[3] = { 4, 8, 16 };
+    int rate = rates[std::clamp (b.geti ("buildRate"), 0, 2)];
+    if (b.type == BoxType::IntroFull) rate = std::max (rate, 8);
+    const bool outro = b.type == BoxType::Outro;
+    Rng rng (b.seed);
+    const int baseVariant = c.indexInGroup + (int) (b.seed & 1u);
+    for (size_t li = 0; li < song.dropLanes.size(); ++li)
+    {
+        const DropLane& lane = song.dropLanes[li];
+        if (! lane.enabled) continue;
+        const Role r = lane.role;
+        if (r == Role::Kick && ! c.scratch) continue;   // a learned track already has its kick
+        const int L = (int) li;
+        Rng lr (mix32 (b.seed, (uint32_t) lane.uid * 7u + 3u));
+        const int note = lane.note;
+        const Tier t = tierFor (r, style);
+        const bool marker = r == Role::Crash || r == Role::Impact || r == Role::Toms || r == Role::Riser || r == Role::RevCrash || r == Role::Downlifter;
+        // ---- markers
+        if (r == Role::Crash)
+        {
+            if (c.afterBreak || (c.indexInGroup == 0 && b.start > 0)) o.add (L, 0.0, 118, 1.0, note);
+            const int every = e >= 0.6 ? 8 : 16;
+            for (int bar = 1; bar < b.len; ++bar)
+                if ((c.groupOffset + bar) % every == 0) o.add (L, bar * 4.0, 104, 1.0, note);
+            if (outro) o.add (L, 0.0, 100, 1.0, note);
+            continue;
+        }
+        if (r == Role::Impact)
+        {
+            if (c.afterBigBreak || (c.isMain && c.indexInGroup == 0)) o.add (L, 0.0, 120, 2.0, note);
+            continue;
+        }
+        if (r == Role::Toms)
+        {
+            // toms only in fills (see below)
+        }
+        if (r == Role::Stab)
+        {
+            if (stabs <= 0.0 || e < t.thr || b.type == BoxType::IntroFull) continue;
+            for (int ph = 0; ph * 4 < b.len; ++ph)
+            {
+                const int gbar = c.groupOffset + ph * 4;
+                if (! outro && gbar < t.tier * rate) continue;
+                if (outro && ph * 4 >= b.len / 2) continue;
+                static const std::vector<std::pair<int, int>> cand { { 1, 6 }, { 1, 14 }, { 3, 11 }, { 3, 6 }, { 2, 14 }, { 3, 14 } };
+                const int n = 1 + (int) std::lround (stabs * 3.0);
+                Rng pr (mix32 (b.seed, (uint32_t) ph * 31u + (uint32_t) lane.uid));
+                for (int k = 0; k < n; ++k)
+                {
+                    const auto& cp = cand[(size_t) pr.range (0, (int) cand.size() - 1)];
+                    const int bar = ph * 4 + cp.first;
+                    if (bar < b.len) o.add (L, bar * 4.0 + cp.second * 0.25, 100 + pr.range (0, 20), 0.5, note + (pr.chance (0.3) ? 12 : 0));
+                }
+            }
+            continue;
+        }
+        if (marker) continue;
+        // ---- grooves
+        if (e < t.thr) continue;
+        for (int bar = 0; bar < b.len; ++bar)
+        {
+            const int gbar = c.groupOffset + bar;
+            if (outro)
+            {
+                if (r != Role::Kick)
+                {
+                    static const double exitFrac[4] = { 0.9, 0.75, 0.5, 0.25 };
+                    if (gbar >= (int) std::lround (c.groupLen * exitFrac[std::clamp (t.tier, 0, 3)])) continue;
+                }
+            }
+            else if (gbar < t.tier * rate) continue;
+            if (b.type == BoxType::IntroFull && r == Role::Clap && gbar < 8) continue;
+            int variant = baseVariant + ((variation > 0.3 && (gbar / 8) % 2 == 1) ? 1 : 0) + ((variation > 0.7 && gbar >= 16) ? 1 : 0);
+            const char* pat = patternFor (r, style, variant, e);
+            for (int st = 0; st < 16; ++st)
+            {
+                const char ch = pat[st];
+                if (ch == '.') continue;
+                int vel = ch == 'x' ? 116 : ch == 'o' ? 94 : 56;
+                if (r == Role::Kick) vel = 120;
+                if (r == Role::Shaker || r == Role::Ride) vel -= 14;
+                int nn = note;
+                if (r == Role::Conga) { static const int off[4] = { 0, -5, 0, 2 }; nn = note + off[(st / 2) % 4]; }
+                if (r == Role::Snare && gbar % 2 == 0) continue;   // snare backs the clap every other bar
+                o.add (L, bar * 4.0 + st * 0.25, vel + lr.range (-4, 4), r == Role::OpenHat ? 0.5 : 0.25, nn);
+            }
+            if (r == Role::GhostSnare)
+            {
+                static const std::vector<int> cand { 3, 7, 9, 11, 14, 15 };
+                Rng pr (mix32 (b.seed, (uint32_t) (gbar / 4) * 13u + (uint32_t) lane.uid));
+                const int n = pr.range (2, 4);
+                for (int k = 0; k < n; ++k) o.add (L, bar * 4.0 + cand[(size_t) pr.range (0, (int) cand.size() - 1)] * 0.25, 40 + pr.range (0, 18), 0.25, note);
+            }
+            if (r == Role::MetalHit)
+            {
+                if (style == 1) o.add (L, bar * 4.0 + (gbar % 2 ? 3.5 : 1.5), 100, 0.25, note);
+                else if (gbar % 2 == 1) o.add (L, bar * 4.0 + 1.5, 96, 0.25, note);
+            }
+            // small variations: move or add a hit now and then
+            if (variation > 0 && (r == Role::ClosedHat || r == Role::Rim || r == Role::Shaker || r == Role::Conga) && lr.chance (variation * 0.2))
+                o.add (L, bar * 4.0 + lr.range (0, 15) * 0.25, 60, 0.25, note);
+        }
+    }
+    // ---- fills at phrase ends and before a break
+    auto laneOf = [&] (Role r) { for (size_t i = 0; i < song.dropLanes.size(); ++i) if (song.dropLanes[i].enabled && song.dropLanes[i].role == r) return (int) i; return -1; };
+    const int snareL = laneOf (Role::Snare), tomsL = laneOf (Role::Toms), clapL = laneOf (Role::Clap);
+    const double fillAmt = b.type == BoxType::IntroFull ? fills * 0.5 : outro ? fills * 0.5 : fills;
+    for (int bar = 0; bar < b.len; ++bar)
+    {
+        const int gbar = c.groupOffset + bar;
+        const bool phraseEnd = gbar % 8 == 7, boxEnd = bar == b.len - 1 && c.beforeBreak;
+        if (! (phraseEnd || boxEnd)) continue;
+        if (b.type == BoxType::IntroFull && bar < b.len - 1) continue;
+        Rng fr (mix32 (b.seed, (uint32_t) gbar * 101u + 17u));
+        if (! fr.chance (boxEnd ? std::max (fillAmt, 0.5) : fillAmt)) continue;
+        const double a = bar * 4.0 + (fillAmt >= 0.8 ? 2.0 : 3.0);
+        const int kind = fr.range (0, 2);
+        if (kind == 0 && snareL >= 0)
+            for (double p = a; p < bar * 4.0 + 4.0 - 1e-6; p += 0.25) o.add (snareL, p, lerpi (80, 124, (p - a) / (bar * 4.0 + 4.0 - a)), 0.25, song.dropLanes[(size_t) snareL].note);
+        else if (kind == 1 && tomsL >= 0)
+            for (int i = 0; i < 4; ++i) o.add (tomsL, bar * 4.0 + 3.0 + i * 0.25, 110, 0.25, song.dropLanes[(size_t) tomsL].note + 5 - i * 3);
+        else
+        {
+            // drop-out: hats and percussion stop for the last beat, a clap answers on the last 16th
+            const double s0 = bar * 4.0 + 3.0, s1 = bar * 4.0 + 4.0;
+            o.removeIf ([&] (const Note& n)
+            {
+                const Role r = song.dropLanes[(size_t) n.lane].role;
+                return n.beat >= s0 && n.beat < s1 && (r == Role::ClosedHat || r == Role::OpenHat || r == Role::Ride || r == Role::Shaker || r == Role::Tambourine);
+            });
+            if (clapL >= 0) o.add (clapL, s1 - 0.25, 110, 0.25, song.dropLanes[(size_t) clapL].note);
+        }
+    }
+    // ---- swing and humanise
+    const double swing = b.get ("swing") / 100.0, hum = b.get ("humanize") / 100.0;
+    for (auto& n : o.v)
+    {
+        const Role r = song.dropLanes[(size_t) n.lane].role;
+        if (r == Role::Crash || r == Role::Impact) continue;
+        const double frac = n.beat - std::floor (n.beat);
+        if (swing > 0 && (std::abs (frac - 0.25) < 1e-6 || std::abs (frac - 0.75) < 1e-6)) n.beat += swing * 0.25 * 0.66;
+        if (hum > 0 && r != Role::Kick)
+        {
+            n.vel = std::clamp (n.vel + (int) std::lround ((rng.uni() - 0.5) * 2.0 * hum * 14.0), 1, 127);
+            if (n.beat > 0.01) n.beat += (rng.uni() - 0.5) * 2.0 * hum * 0.01;
+        }
+    }
+}
+
+// groups: drop boxes joined by small minis share their phrase count and energy
+struct GroupInfo { int group = -1, offset = 0, len = 0, index = 0; };
+std::vector<GroupInfo> groups (const Song& song, std::vector<std::pair<int, int>>* groupSpans = nullptr)
+{
+    std::vector<GroupInfo> gi (song.boxes.size());
+    int g = -1, gStart = 0, idx = 0;
+    std::vector<std::pair<int, int>> spans;
+    for (size_t i = 0; i < song.boxes.size(); ++i)
+    {
+        const Box& b = song.boxes[i];
+        if (b.type != BoxType::Drop) continue;
+        bool cont = false;
+        if (g >= 0)
+        {
+            // continues the group if only small minis sit between this drop and the previous one
+            int j = (int) i - 1;
+            while (j >= 0 && song.boxes[(size_t) j].type == BoxType::SmallMini) --j;
+            cont = j >= 0 && song.boxes[(size_t) j].type == BoxType::Drop && gi[(size_t) j].group == g;
+        }
+        if (! cont) { ++g; gStart = b.start; idx = 0; spans.push_back ({ b.start, b.end() }); }
+        gi[i] = { g, b.start - gStart, 0, idx++ };
+        spans.back().second = b.end();
+    }
+    for (size_t i = 0; i < song.boxes.size(); ++i)
+        if (gi[i].group >= 0) gi[i].len = spans[(size_t) gi[i].group].second - spans[(size_t) gi[i].group].first;
+    if (groupSpans != nullptr) *groupSpans = spans;
+    return gi;
+}
+
+int mainGroup (const Song& song, const std::vector<std::pair<int, int>>& spans)
+{
+    if (spans.empty()) return -1;
+    // the drop right after the longest full breakdown (or the longest break)
+    int bestLen = 0, bestEnd = -1;
+    for (auto& b : song.boxes)
+        if ((b.type == BoxType::Full || b.type == BoxType::Filler) && b.len + (b.type == BoxType::Full ? 1000 : 0) >= bestLen)
+        {
+            bestLen = b.len + (b.type == BoxType::Full ? 1000 : 0);
+            bestEnd = b.end();
+        }
+    if (bestEnd < 0) return (int) spans.size() - 1;
+    for (size_t k = 0; k < spans.size(); ++k)
+        if (spans[k].first >= bestEnd) return (int) k;
+    return (int) spans.size() - 1;
+}
+} // namespace
+
+// ================================================================ public
+double boxEnergy (const Song& song, int index)
+{
+    if (index < 0 || index >= (int) song.boxes.size()) return 0.0;
+    const Box& b = song.boxes[(size_t) index];
+    if (! isDropType (b.type)) return 0.0;
+    if (b.geti ("energyAuto") == 1) return b.get ("energy") / 100.0;
+    if (b.type == BoxType::IntroFull) return 0.35;
+    if (b.type == BoxType::Outro) return 0.45;
+    std::vector<std::pair<int, int>> spans;
+    const auto gi = groups (song, &spans);
+    const int main = mainGroup (song, spans), g = gi[(size_t) index].group;
+    if (g < 0 || main < 0) return 0.7;
+    if (g == main) return 1.0;
+    if (g < main) return main == 0 ? 1.0 : 0.55 + 0.30 * g / std::max (1, main);
+    return 0.85;
+}
+
+int mainDropStart (const Song& song)
+{
+    std::vector<std::pair<int, int>> spans;
+    groups (song, &spans);
+    const int m = mainGroup (song, spans);
+    return m >= 0 ? spans[(size_t) m].first : -1;
+}
+
+std::string fullMode (const Song& song, int index)
+{
+    const Box& b = song.boxes[(size_t) index];
+    const int m = b.geti ("mode");
+    if (m == 1) return "write";
+    if (m == 2) return "follow";
+    if (m == 3) return song.shapes.empty() ? "write" : "shape";
+    // auto: follow your kicks when the learned track has kick returns inside this breakdown
+    if (! song.scratch())
+        for (int i = b.start; i < b.end() && i < (int) song.kickMap.size(); ++i)
+            if (song.kickMap[(size_t) i] == 'K' || song.kickMap[(size_t) i] == 'k') return "follow";
+    return "write";
+}
+
+std::string fullLayout (const Song& song, int index, const GenOptions&)
+{
+    const Box& b = song.boxes[(size_t) index];
+    Rng rng (b.seed);
+    const std::string mode = fullMode (song, index);
+    if (mode == "follow")
+    {
+        std::string slice;
+        for (int i = b.start; i < b.end(); ++i) slice += i < (int) song.kickMap.size() ? song.kickMap[(size_t) i] : '.';
+        return followLayout (b, slice, rng);
+    }
+    if (mode == "shape") return shapeLayout (b, song.shapes[(size_t) std::clamp (b.geti ("shape"), 0, (int) song.shapes.size() - 1)]);
+    return writeLayout (b, rng);
+}
+
+static std::vector<Note> generateRaw (const Song& song, int index, const GenOptions& opt)
+{
+    Out o;
+    const Box& b = song.boxes[(size_t) index];
+    Rng rng (b.seed);
+    switch (b.type)
+    {
+        case BoxType::SmallMini: genMini (o, b, rng, true); break;
+        case BoxType::Mini:      genMini (o, b, rng, false); break;
+        case BoxType::Filler:    genFiller (o, b, rng); break;
+        case BoxType::IntroHalf: genIntroHalf (o, b, rng); break;
+        case BoxType::Full:
+        {
+            const std::string lay = fullLayout (song, index, opt);
+            Rng r2 (mix32 (b.seed, 99u));
+            renderLayout (o, b, lay, fullMode (song, index) == "follow", r2, opt);
+            break;
+        }
+        case BoxType::Drop:
+        case BoxType::IntroFull:
+        case BoxType::Outro:
+        {
+            if (b.type == BoxType::Outro && ! song.scratch()) break;   // a learned track already has its outro
+            Ctx c;
+            c.energy = boxEnergy (song, index);
+            c.scratch = song.scratch();
+            const auto gi = groups (song);
+            if (gi[(size_t) index].group >= 0) { c.groupOffset = gi[(size_t) index].offset; c.groupLen = gi[(size_t) index].len; c.indexInGroup = gi[(size_t) index].index; }
+            else { c.groupOffset = 0; c.groupLen = b.len; }
+            if (index > 0)
+            {
+                const BoxType p = song.boxes[(size_t) index - 1].type;
+                c.afterBreak = isBreak (p);
+                c.afterBigBreak = p == BoxType::Mini || p == BoxType::Filler || p == BoxType::Full || p == BoxType::IntroHalf;
+            }
+            if (index + 1 < (int) song.boxes.size()) c.beforeBreak = isBreak (song.boxes[(size_t) index + 1].type);
+            c.isMain = b.type == BoxType::Drop && b.start == mainDropStart (song);
+            genDrop (o, song, b, c);
+            break;
+        }
+        case BoxType::Empty: break;
+    }
+    std::sort (o.v.begin(), o.v.end(), [] (const Note& x, const Note& y) { return x.beat < y.beat || (! (y.beat < x.beat) && x.lane < y.lane); });
+    return o.v;
+}
+
+// drop lanes are stored by uid (stable when lanes are reordered); breakdown lanes by their index
+static int laneKey (const Song& song, const Box& b, int lane)
+{
+    if (isDropType (b.type)) return lane >= 0 && lane < (int) song.dropLanes.size() ? song.dropLanes[(size_t) lane].uid : -1;
+    return lane;
+}
+
+std::vector<Note> generateBox (const Song& song, int index, const GenOptions& opt)
+{
+    if (index < 0 || index >= (int) song.boxes.size()) return {};
+    const Box& b = song.boxes[(size_t) index];
+    std::vector<Note> v = generateRaw (song, index, opt);
+    const int nLanes = isDropType (b.type) ? (int) song.dropLanes.size() : kNumBreakLanes;
+    for (int lane = 0; lane < nLanes; ++lane)
+    {
+        const int key = laneKey (song, b, lane);
+        auto it = b.locked.find (key);
+        if (it != b.locked.end())
+        {
+            v.erase (std::remove_if (v.begin(), v.end(), [&] (const Note& n) { return n.lane == lane; }), v.end());
+            for (Note n : it->second)
+                if (n.beat < b.len * 4.0 + 1.0) { n.lane = lane; v.push_back (n); }
+        }
+        if (b.muted.count (key))
+            v.erase (std::remove_if (v.begin(), v.end(), [&] (const Note& n) { return n.lane == lane; }), v.end());
+    }
+    std::sort (v.begin(), v.end(), [] (const Note& x, const Note& y) { return x.beat < y.beat || (! (y.beat < x.beat) && x.lane < y.lane); });
+    return v;
+}
+
+std::vector<Note> wholeSongDrops (const Song& song, const GenOptions& opt)
+{
+    std::vector<Note> all;
+    for (size_t i = 0; i < song.boxes.size(); ++i)
+        if (isDropType (song.boxes[i].type))
+            for (Note n : generateBox (song, (int) i, opt))
+            {
+                n.beat += song.boxes[i].start * 4.0;
+                all.push_back (n);
+            }
+    return all;
+}
+
+std::vector<Note> wholeSongBreaks (const Song& song, const GenOptions& opt)
+{
+    std::vector<Note> all;
+    for (size_t i = 0; i < song.boxes.size(); ++i)
+        if (isBreak (song.boxes[i].type))
+            for (Note n : generateBox (song, (int) i, opt))
+            {
+                n.beat += song.boxes[i].start * 4.0;
+                all.push_back (n);
+            }
+    return all;
+}
+
+void lockLane (Song& song, int boxIndex, int lane, const GenOptions& opt)
+{
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return;
+    std::vector<Note> cur;
+    for (auto& n : generateBox (song, boxIndex, opt))
+        if (n.lane == lane) cur.push_back (n);
+    Box& b = song.boxes[(size_t) boxIndex];
+    b.locked[laneKey (song, b, lane)] = cur;
+}
+
+void unlockLane (Song& song, int boxIndex, int lane)
+{
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return;
+    Box& b = song.boxes[(size_t) boxIndex];
+    b.locked.erase (laneKey (song, b, lane));
+}
+
+bool isLaneLocked (const Song& song, int boxIndex, int lane)
+{
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return false;
+    const Box& b = song.boxes[(size_t) boxIndex];
+    return b.locked.count (laneKey (song, b, lane)) > 0;
+}
+
+bool isLaneMuted (const Song& song, int boxIndex, int lane)
+{
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return false;
+    const Box& b = song.boxes[(size_t) boxIndex];
+    return b.muted.count (laneKey (song, b, lane)) > 0;
+}
+
+void setLaneMuted (Song& song, int boxIndex, int lane, bool muted)
+{
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return;
+    Box& b = song.boxes[(size_t) boxIndex];
+    const int key = laneKey (song, b, lane);
+    if (muted) b.muted.insert (key);
+    else b.muted.erase (key);
+}
+} // namespace bb

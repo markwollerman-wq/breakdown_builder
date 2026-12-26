@@ -1,0 +1,387 @@
+// BbTest: drives the real plugin processor + editor without a DAW.
+// Usage: HOME=<scratch> BbTest <outFolder> <full_track.wav> [8bar_clip.wav] [40bar_clip.wav]
+#include <JuceHeader.h>
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+static int fails = 0, checks = 0;
+static void check (bool ok, const juce::String& what)
+{
+    ++checks;
+    std::cout << (ok ? "  ok    " : "  FAIL  ") << what << std::endl;
+    if (! ok) ++fails;
+}
+
+struct FakeHost : juce::AudioPlayHead
+{
+    double bpm = 160.0, ppq = 0.0;
+    bool playing = false;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo p;
+        p.setBpm (bpm);
+        p.setIsPlaying (playing);
+        p.setPpqPosition (ppq);
+        return p;
+    }
+};
+
+static void pump (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
+static void waitAnalysis (BbProcessor& p)
+{
+    for (int i = 0; i < 600 && (p.isAnalysing() || p.isLiveLearning()); ++i) pump (20);
+    pump (150);
+}
+
+static void snapshot (juce::Component& c, const juce::File& f)
+{
+    auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
+    f.deleteFile();
+    juce::FileOutputStream os (f);
+    juce::PNGImageFormat().writeImageToStream (img, os);
+}
+
+static std::unique_ptr<juce::MidiFile> readMidi (const juce::File& f)
+{
+    auto mf = std::make_unique<juce::MidiFile>();
+    juce::FileInputStream in (f);
+    if (! in.openedOk() || ! mf->readFrom (in)) return nullptr;
+    return mf;
+}
+
+static int countNoteOns (const juce::MidiMessageSequence& s, double* first = nullptr)
+{
+    int n = 0;
+    double f = 1e18;
+    for (int i = 0; i < s.getNumEvents(); ++i)
+        if (s.getEventPointer (i)->message.isNoteOn()) { ++n; f = juce::jmin (f, s.getEventPointer (i)->message.getTimeStamp()); }
+    if (first) *first = f;
+    return n;
+}
+
+static float peak (const juce::AudioBuffer<float>& b)
+{
+    float pk = 0;
+    for (int c = 0; c < b.getNumChannels(); ++c) pk = juce::jmax (pk, b.getMagnitude (c, 0, b.getNumSamples()));
+    return pk;
+}
+
+static juce::String timelineString (const bb::Song& s)
+{
+    juce::String t;
+    for (auto& b : s.boxes) t << bb::typeId (b.type) << ":" << (b.start + 1) << "-" << b.end() << " ";
+    return t;
+}
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    if (argc < 3) { std::cout << "usage: BbTest out track.wav [clip8.wav clip40.wav]" << std::endl; return 2; }
+    const juce::File outDir (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));
+    outDir.createDirectory();
+    const juce::File trackFile (argv[2]);
+    const double sr = 48000.0;
+    FakeHost host;
+    juce::MidiBuffer midi;
+    juce::AudioBuffer<float> buf (2, 512);
+    juce::File (juce::File::getSpecialLocation (juce::File::userMusicDirectory)).createDirectory();
+
+    BbProcessor p;
+    p.setPlayConfigDetails (2, 2, sr, 512);
+    p.prepareToPlay (sr, 512);
+    p.setPlayHead (&host);
+    buf.clear();
+    p.processBlock (buf, midi);
+
+    std::cout << "Learn from a file" << std::endl;
+    check (BbProcessor::version() == "1.0.0", "version " + BbProcessor::version());
+    check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
+    juce::String err;
+    check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
+    waitAnalysis (p);
+    const juce::String want = "introhalf:1-8 drop:9-15 smallmini:16-16 drop:17-23 smallmini:24-24 full:25-40 drop:41-47 smallmini:48-48 drop:49-55 smallmini:56-56 full:57-96 "
+                              "drop:97-103 smallmini:104-104 drop:105-111 smallmini:112-112 drop:113-119 smallmini:120-120 drop:121-127 smallmini:128-128 drop:129-135 "
+                              "smallmini:136-136 drop:137-143 outro:144-148 ";
+    check (timelineString (p.song) == want, "timeline: " + timelineString (p.song));
+    check (std::abs (p.song.bpm - 160.0) < 0.01 && p.song.mode == bb::Mode::File && p.hasTrackAudio(), "160 BPM, file mode, track audio kept for previews");
+    check (p.selectedIndex() >= 0 && p.song.boxes[(size_t) p.selectedIndex()].type == bb::BoxType::Full, "first full breakdown selected");
+    check (p.getStatus().contains ("160 BPM") && p.getStatus().contains ("148 bars"), "status: " + p.getStatus());
+
+    std::cout << "MIDI files" << std::endl;
+    {
+        const int full = p.selectedIndex();
+        const auto notes = p.boxNotes (full);
+        int snare = 0;
+        for (auto& n : notes) snare += n.lane == bb::BK_Snare;
+        auto f = p.laneMidiForDrag (bb::BK_Snare);
+        auto mf = readMidi (f);
+        check (mf != nullptr && mf->getNumTracks() == 1 && countNoteOns (*mf->getTrack (0)) == snare && snare > 0,
+               "breakdown snare lane: " + juce::String (snare) + " notes in " + f.getFileName());
+        check (p.getStatus().contains ("bar 25"), "tells you where to drop it: " + p.getStatus());
+        auto fa = p.allLanesMidiForDrag();
+        auto ma = readMidi (fa);
+        std::set<int> used;
+        for (auto& n : notes) used.insert (n.lane);
+        check (ma != nullptr && ma->getNumTracks() == 1 + (int) used.size(), "all lanes of this breakdown: " + juce::String (ma ? ma->getNumTracks() - 1 : 0) + " tracks");
+        // a drop: whole-song clip, drops only
+        const int drop = p.song.boxAtBar (100);
+        p.selectedUid = p.song.boxes[(size_t) drop].uid;
+        p.songChanged();
+        int hatLane = -1;
+        for (int i = 0; i < (int) p.song.dropLanes.size(); ++i) if (p.song.dropLanes[(size_t) i].role == bb::Role::ClosedHat) hatLane = i;
+        int hats = 0;
+        double firstHat = 1e9;
+        for (auto& n : bb::wholeSongDrops (p.song, p.genOptions())) if (n.lane == hatLane) { ++hats; firstHat = juce::jmin (firstHat, n.beat); }
+        auto fd = p.laneMidiForDrag (hatLane);
+        auto md = readMidi (fd);
+        double firstTick = 0;
+        check (md != nullptr && countNoteOns (*md->getTrack (0), &firstTick) == hats && hats > 0, "whole-song closed hat: " + juce::String (hats) + " notes");
+        check (std::abs (firstTick - firstHat * 960.0) < 2 && firstHat >= 8 * 4, "first hat lands in the first drop (bar " + juce::String (firstHat / 4 + 1, 2) + ")");
+        bool inBreak = false;
+        for (int i = 0; md && i < md->getTrack (0)->getNumEvents(); ++i)
+        {
+            const auto& m = md->getTrack (0)->getEventPointer (i)->message;
+            if (! m.isNoteOn()) continue;
+            const int bar = (int) (m.getTimeStamp() / 960.0 / 4.0);
+            const int bi = p.song.boxAtBar (bar);
+            if (bi >= 0 && bb::isBreak (p.song.boxes[(size_t) bi].type)) inBreak = true;
+        }
+        check (! inBreak, "no notes inside breakdowns in the whole-song clip");
+        auto fs = p.allLanesMidiForDrag();
+        auto ms = readMidi (fs);
+        check (ms != nullptr && ms->getNumTracks() >= 10, "all drop lanes, whole song: " + juce::String (ms ? ms->getNumTracks() - 1 : 0) + " tracks");
+        bool kick = false;
+        for (int t = 1; ms && t < ms->getNumTracks(); ++t)
+            for (int i = 0; i < ms->getTrack (t)->getNumEvents(); ++i)
+                if (ms->getTrack (t)->getEventPointer (i)->message.isTextMetaEvent() && ms->getTrack (t)->getEventPointer (i)->message.getTextFromTextMetaEvent() == "Kick") kick = true;
+        check (! kick, "no kick lane written for a learned track");
+        auto fb = p.allBreaksMidiForDrag();
+        auto mb = readMidi (fb);
+        check (mb != nullptr && mb->getNumTracks() >= 5, "all breakdowns in one file: " + juce::String (mb ? mb->getNumTracks() - 1 : 0) + " tracks");
+        short tpq = mb ? mb->getTimeFormat() : 0;
+        check (tpq == 960, "960 ticks per beat");
+    }
+
+    std::cout << "Preview" << std::endl;
+    {
+        const int full = p.song.boxAtBar (60);
+        p.selectedUid = p.song.boxes[(size_t) full].uid;
+        p.songChanged();
+        p.setBoxPreview (true);
+        float pk = 0;
+        for (int k = 0; k < 200; ++k) { buf.clear(); p.processBlock (buf, midi); pk = juce::jmax (pk, peak (buf)); }
+        check (pk > 0.02f && p.previewBeat() > 0, "preview plays the box (peak " + juce::String (pk, 3) + ", beat " + juce::String (p.previewBeat(), 2) + ")");
+        // track under: solo a lane with no notes, so only your track plays
+        p.setSoloKey (BbProcessor::laneKeyBreak (bb::BK_Down) + 0);
+        p.setSoloKey (-1);
+        p.setSoloKey (999999);
+        p.setTrackUnder (true);
+        pk = 0;
+        for (int k = 0; k < 50; ++k) { buf.clear(); p.processBlock (buf, midi); pk = juce::jmax (pk, peak (buf)); }
+        check (pk > 0.05f, "your track plays underneath (" + juce::String (pk, 3) + ")");
+        p.setTrackUnder (false);
+        p.setSoloKey (999999);
+        p.setBoxPreview (false);
+        for (int k = 0; k < 400; ++k) { buf.clear(); p.processBlock (buf, midi); }
+        buf.clear();
+        p.processBlock (buf, midi);
+        check (peak (buf) < 1e-6f, "silent when stopped");
+        // loop wraps
+        const int sm = p.song.boxAtBar (15);
+        p.selectedUid = p.song.boxes[(size_t) sm].uid;
+        p.songChanged();
+        p.setLooping (true);
+        p.setBoxPreview (true);
+        double maxBeat = 0;
+        for (int k = 0; k < 300; ++k) { buf.clear(); p.processBlock (buf, midi); maxBeat = juce::jmax (maxBeat, p.previewBeat()); }
+        check (p.isBoxPreviewing() && maxBeat <= 4.0 + 1e-6 && p.previewBeat() < 4.0, "loop wraps a 1-bar small mini");
+        p.setBoxPreview (false);
+        // play with Ableton: the drop at bar 10 plays
+        p.setSync (true);
+        host.playing = true;
+        host.ppq = 9 * 4.0;
+        pk = 0;
+        for (int k = 0; k < 40; ++k) { buf.clear(); p.processBlock (buf, midi); pk = juce::jmax (pk, peak (buf)); host.ppq += 512.0 / (60.0 / 160.0 * sr); }
+        check (pk > 0.02f && std::abs (p.hostSongBeat() - host.ppq + 512.0 / (60.0 / 160.0 * sr)) < 0.01, "in time with Ableton (peak " + juce::String (pk, 3) + ")");
+        host.playing = false;
+        p.setSync (false);
+        for (int k = 0; k < 400; ++k) { buf.clear(); p.processBlock (buf, midi); }
+    }
+
+    std::cout << "Samples, shapes and dice" << std::endl;
+    {
+        // a short sample for the snare lane
+        auto wav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bb_snare.wav");
+        {
+            juce::AudioBuffer<float> s (1, 9600);
+            for (int i = 0; i < 9600; ++i) s.setSample (0, i, (float) std::sin (i * 0.05) * (float) std::exp (-i / 2000.0));
+            wav.deleteFile();
+            juce::WavAudioFormat fmt;
+            std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (wav.createOutputStream().release(), 44100.0, 1, 24, {}, 0));
+            w->writeFromAudioSampleBuffer (s, 0, 9600);
+        }
+        check (p.loadLaneSample (BbProcessor::breakKey (bb::BK_Snare), wav, err) && p.laneSampleName (BbProcessor::breakKey (bb::BK_Snare)) == "bb_snare", "load a sample onto the snare lane");
+        if (argc > 4)
+        {
+            const int full = p.song.boxAtBar (30);
+            p.selectedUid = p.song.boxes[(size_t) full].uid;
+            check (p.learnShapeFromFile (juce::File (argv[4]), err) && p.song.shapes.size() == 1 && bb::fullMode (p.song, full) == "shape", "learn a shape from the 40-bar clip: " + p.getStatus());
+        }
+        const int full = p.selectedIndex();
+        auto& b = p.song.boxes[(size_t) full];
+        const auto before = p.boxNotes (full).size();
+        bb::diceNew (b);
+        bb::diceNew (b);
+        bb::lockLane (p.song, full, bb::BK_Clap, p.genOptions());
+        bb::setLaneMuted (p.song, full, bb::BK_Crash, true);
+        b.set ("extreme", 87);
+        p.song.dropLanes[2].name = "Open Hat Renamed";
+        std::swap (p.song.dropLanes[3], p.song.dropLanes[4]);
+        p.songChanged();
+        check (p.boxNotes (full).size() > 0 && b.hist.size() == 3, "dice history " + juce::String ((int) b.hist.size()) + " (was " + juce::String ((int) before) + " notes)");
+    }
+
+    std::cout << "Ableton set save / reopen" << std::endl;
+    {
+        juce::MemoryBlock st;
+        p.getStateInformation (st);
+        std::cout << "  state size " << st.getSize() / 1024 << " KB" << std::endl;
+        BbProcessor p2;
+        p2.setPlayConfigDetails (2, 2, sr, 512);
+        p2.prepareToPlay (sr, 512);
+        p2.setStateInformation (st.getData(), (int) st.getSize());
+        waitAnalysis (p2);
+        check (timelineString (p2.song) == timelineString (p.song) && p2.selectedUid == p.selectedUid, "timeline and selection restored");
+        bool same = true;
+        for (int i = 0; i < (int) p.song.boxes.size(); ++i)
+        {
+            const auto a = p.boxNotes (i), c = p2.boxNotes (i);
+            if (a.size() != c.size()) { same = false; break; }
+            for (size_t k = 0; k < a.size(); ++k)
+                if (std::abs (a[k].beat - c[k].beat) > 1e-3 || a[k].lane != c[k].lane || a[k].vel != c[k].vel) { same = false; break; }
+        }
+        check (same, "every box gives the same notes after reopening (dice, locks, mutes, settings, lanes, shapes)");
+        check (p2.laneSampleName (BbProcessor::breakKey (bb::BK_Snare)) == "bb_snare" && p2.song.dropLanes[2].name == "Open Hat Renamed", "samples and lane names restored");
+        check (p2.hasTrackAudio(), "track audio reloaded from its file for previews");
+    }
+
+    std::cout << "Learn live while Ableton plays" << std::endl;
+    {
+        BbProcessor pl;
+        const double lsr = 44100.0;
+        pl.setPlayConfigDetails (2, 2, lsr, 512);
+        pl.prepareToPlay (lsr, 512);
+        FakeHost h2;
+        h2.bpm = 160.0;
+        h2.ppq = -2.0;   // Ableton starts half a bar early: learning waits for the next bar line
+        h2.playing = true;
+        pl.setPlayHead (&h2);
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (trackFile));
+        juce::AudioBuffer<float> all ((int) rd->numChannels, (int) rd->lengthInSamples);
+        rd->read (&all, 0, (int) rd->lengthInSamples, 0, true, true);
+        pl.startLiveLearn();
+        const double ppqPerSample = 160.0 / 60.0 / lsr;
+        const int pre = (int) (2.0 / ppqPerSample);
+        juce::AudioBuffer<float> blk (2, 512);
+        for (int pos = -pre; pos < all.getNumSamples(); pos += 512)
+        {
+            blk.clear();
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < 512; ++i)
+                {
+                    const int k = pos + i;
+                    if (k >= 0 && k < all.getNumSamples()) blk.setSample (c, i, all.getSample (juce::jmin (c, all.getNumChannels() - 1), k));
+                }
+            h2.ppq = pos * ppqPerSample;
+            pl.processBlock (blk, midi);
+        }
+        h2.playing = false;
+        blk.clear();
+        pl.processBlock (blk, midi);
+        pump (300);
+        waitAnalysis (pl);
+        check (pl.song.mode == bb::Mode::Learn && timelineString (pl.song).startsWith ("introhalf:1-8 drop:9-15 smallmini:16-16 drop:17-23 smallmini:24-24 full:25-40")
+               && timelineString (pl.song).contains ("full:57-96 drop:97-103"), "live learning gives the same timeline: " + timelineString (pl.song));
+        check (pl.song.songStartBar == 1, "song bar 1 = Ableton bar " + juce::String (pl.song.songStartBar));
+    }
+
+    std::cout << "Start from scratch" << std::endl;
+    {
+        host.bpm = 150.0;
+        buf.clear();
+        p.processBlock (buf, midi);
+        p.startScratch ("Hard techno track");
+        check (p.song.scratch() && p.song.boxes.size() == 11 && std::abs (p.song.bpm - 150.0) < 1e-6 && ! p.hasTrackAudio(), "scratch template, tempo from Ableton");
+        const int n0 = (int) p.song.boxes.size();
+        bb::addBox (p.song, bb::BoxType::Filler, 8, 3);
+        bb::resizeBox (p.song, 3, p.song.boxes[3].start, p.song.boxes[3].start + 14);
+        p.songChanged();
+        check ((int) p.song.boxes.size() == n0 + 1 && p.song.boxes[3].type == bb::BoxType::Full, "added a filler and stretched it into a full breakdown");
+        const int drop = p.song.boxAtBar (p.song.boxes[4].start + 2);
+        p.selectedUid = p.song.boxes[(size_t) drop].uid;
+        p.songChanged();
+        auto f = p.laneMidiForDrag (0);
+        auto mf = readMidi (f);
+        int kicks = 0;
+        for (auto& n : bb::wholeSongDrops (p.song)) kicks += n.lane == 0;
+        check (mf != nullptr && countNoteOns (*mf->getTrack (0)) == kicks && kicks > 100, "scratch: whole-song kick lane " + juce::String (kicks) + " notes");
+        host.bpm = 140.0;
+        buf.clear();
+        p.processBlock (buf, midi);
+        pump (200);
+        check (std::abs (p.song.bpm - 140.0) < 1e-6, "scratch follows Ableton's tempo");
+    }
+
+    std::cout << "Editor" << std::endl;
+    {
+        BbProcessor pv;
+        pv.setPlayConfigDetails (2, 2, sr, 512);
+        pv.prepareToPlay (sr, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> e0 (pv.createEditor());
+        e0->setVisible (true);
+        pump (100);
+        snapshot (*e0, outDir.getChildFile ("screenshot_start.png"));
+        check (e0->getWidth() == 1220 && e0->getHeight() == 860, "editor size");
+        e0.reset();
+
+        pv.learnFromFile (trackFile, err);
+        waitAnalysis (pv);
+        if (argc > 4) { const int f2 = pv.song.boxAtBar (60); pv.selectedUid = pv.song.boxes[(size_t) f2].uid; }
+        std::unique_ptr<juce::AudioProcessorEditor> ed (pv.createEditor());
+        ed->setVisible (true);
+        pump (200);
+        auto* be = dynamic_cast<BbEditor*> (ed.get());
+        const int full = pv.song.boxAtBar (60);
+        be->select (pv.song.boxes[(size_t) full].uid);
+        pv.setBoxPreview (true);
+        for (int k = 0; k < 600; ++k) { buf.clear(); pv.processBlock (buf, midi); }
+        pump (150);
+        snapshot (*ed, outDir.getChildFile ("screenshot.png"));
+        pv.setBoxPreview (false);
+        be->select (pv.song.boxes[(size_t) pv.song.boxAtBar (100)].uid);
+        pump (150);
+        snapshot (*ed, outDir.getChildFile ("screenshot_drop.png"));
+        be->select (pv.song.boxes[(size_t) pv.song.boxAtBar (15)].uid);
+        pump (150);
+        snapshot (*ed, outDir.getChildFile ("screenshot_smallmini.png"));
+        be->showLaneManager (true);
+        be->select (pv.song.boxes[(size_t) pv.song.boxAtBar (100)].uid);
+        pump (150);
+        snapshot (*ed, outDir.getChildFile ("screenshot_lanes.png"));
+        be->showLaneManager (false);
+        // scratch, with an extreme full breakdown
+        pv.startScratch ("Hard techno track");
+        int fi = -1;
+        for (size_t i = 0; i < pv.song.boxes.size(); ++i) if (pv.song.boxes[i].type == bb::BoxType::Full) fi = (int) i;
+        pv.song.boxes[(size_t) fi].set ("extreme", 100);
+        be->select (pv.song.boxes[(size_t) fi].uid);
+        pump (150);
+        snapshot (*ed, outDir.getChildFile ("screenshot_scratch.png"));
+        check (outDir.getChildFile ("screenshot.png").getSize() > 20000, "screenshots written");
+    }
+
+    std::cout << checks << " checks, " << (fails == 0 ? juce::String ("ALL PASSED") : juce::String (fails) + " FAILED") << std::endl;
+    return fails == 0 ? 0 : 1;
+}

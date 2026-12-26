@@ -1,0 +1,35 @@
+// Breakdown Builder (WOLLER) - turns boxes into MIDI notes. Plain C++ (no JUCE).
+#pragma once
+#include "Model.h"
+
+namespace bb
+{
+struct GenOptions
+{
+    double revCrashBeats = 4.0;   // length of the reverse crash sample, so it ends exactly on the drop
+};
+
+// notes for one box, from its start (locks and mutes applied). Breakdowns use BreakLane lanes,
+// drop-type boxes use indexes into song.dropLanes.
+std::vector<Note> generateBox (const Song&, int index, const GenOptions& = {});
+
+// energy 0..1 of a drop-type box (auto: builds to the main drop, outro lighter)
+double boxEnergy (const Song&, int index);
+int mainDropStart (const Song&);   // bar where the main drop starts, -1 if none
+
+// what a Full breakdown will do: "write", "follow" or "shape"
+std::string fullMode (const Song&, int index);
+std::string fullLayout (const Song&, int index, const GenOptions& = {});   // per-bar plan (for the UI)
+
+// whole song: drops only (Intro Full, drops, outro in scratch mode), from bar 1
+std::vector<Note> wholeSongDrops (const Song&, const GenOptions& = {});
+// every breakdown (and Intro Half) at its place in the song
+std::vector<Note> wholeSongBreaks (const Song&, const GenOptions& = {});
+
+// lane locking: keep a lane's current notes in a box
+void lockLane (Song&, int boxIndex, int lane, const GenOptions& = {});
+void unlockLane (Song&, int boxIndex, int lane);
+bool isLaneLocked (const Song&, int boxIndex, int lane);
+bool isLaneMuted (const Song&, int boxIndex, int lane);
+void setLaneMuted (Song&, int boxIndex, int lane, bool muted);
+} // namespace bb

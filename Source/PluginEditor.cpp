@@ -1,0 +1,1263 @@
+// Breakdown Builder (WOLLER) - editor.
+#include "PluginEditor.h"
+
+using namespace woller;
+
+namespace
+{
+constexpr int W = 1220, H = 860;
+const juce::Rectangle<int> kTimeline (14, 98, W - 28, 150);
+const juce::Rectangle<int> kPalette (14, 254, W - 28, 30);
+const juce::Rectangle<int> kLeft (14, 290, 444, 472);
+const juce::Rectangle<int> kLanes (466, 290, W - 480, 472);
+const juce::StringArray kAudioExt { ".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg" };
+
+bool isAudioFile (const juce::String& f)
+{
+    for (auto& e : kAudioExt) if (f.endsWithIgnoreCase (e)) return true;
+    return false;
+}
+
+const char* shortName (bb::BoxType t)
+{
+    switch (t)
+    {
+        case bb::BoxType::IntroHalf: return "INTRO HALF";
+        case bb::BoxType::IntroFull: return "INTRO";
+        case bb::BoxType::Drop:      return "DROP";
+        case bb::BoxType::SmallMini: return "SM";
+        case bb::BoxType::Mini:      return "MINI";
+        case bb::BoxType::Filler:    return "FILLER";
+        case bb::BoxType::Full:      return "FULL";
+        case bb::BoxType::Outro:     return "OUTRO";
+        case bb::BoxType::Empty:     return "+";
+    }
+    return "";
+}
+
+juce::Colour layoutColour (char c)
+{
+    switch (c)
+    {
+        case 'K': return red;
+        case 'k': return juce::Colour (0xffff7b8e);
+        case 'b': return juce::Colour (0xffff5a2a);
+        case 's': return juce::Colours::black;
+        case 'R': return juce::Colour (0xffff9a1f);
+        case 'F': case 'P': return juce::Colour (0xffffd23f);
+        case 'I': return juce::Colours::white;
+        default:  return juce::Colours::transparentBlack;
+    }
+}
+
+juce::String noteName (int n)
+{
+    static const char* nm[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    return juce::String (nm[n % 12]) + juce::String (n / 12 - 2);
+}
+
+const std::vector<std::pair<bb::BoxType, int>>& partList()
+{
+    static const std::vector<std::pair<bb::BoxType, int>> p { { bb::BoxType::IntroHalf, 8 }, { bb::BoxType::IntroFull, 16 }, { bb::BoxType::Drop, 16 }, { bb::BoxType::SmallMini, 1 },
+                                                             { bb::BoxType::Mini, 4 }, { bb::BoxType::Filler, 8 }, { bb::BoxType::Full, 32 }, { bb::BoxType::Outro, 16 } };
+    return p;
+}
+} // namespace
+
+// ================================================================ drag out
+void DragOut::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (1.0f);
+    juce::ColourGradient gr (active ? red.brighter (0.1f) : panel2, r.getX(), r.getY(), active ? redDim : panel, r.getX(), r.getBottom(), false);
+    g.setGradientFill (gr);
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (active ? red : line);
+    g.drawRoundedRectangle (r, 5.0f, 1.2f);
+    juce::Path a;
+    const float h = juce::jmin (r.getHeight() * 0.5f, 12.0f);
+    const float ax = text.isEmpty() ? r.getCentreX() - h * 0.4f : r.getX() + 10.0f, cy = r.getCentreY();
+    a.addRectangle (ax, cy - h * 0.16f, h * 0.9f, h * 0.32f);
+    a.addTriangle (ax + h * 0.8f, cy - h * 0.55f, ax + h * 1.6f, cy, ax + h * 0.8f, cy + h * 0.55f);
+    g.setColour (active ? juce::Colours::white : grey.withAlpha (0.5f));
+    g.fillPath (a);
+    if (text.isNotEmpty())
+    {
+        g.setFont (wfont (12.0f, true));
+        g.drawFittedText (text, getLocalBounds().withTrimmedLeft ((int) (h * 1.6f) + 14).reduced (2, 0), juce::Justification::centredLeft, 1);
+    }
+}
+
+void DragOut::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! active || dragging || e.getDistanceFromDragStart() < 4) return;
+    auto f = make();
+    if (! f.existsAsFile()) return;
+    dragging = true;
+    juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this, [this] { dragging = false; });
+}
+
+// ================================================================ timeline
+juce::Rectangle<float> TimelineView::laneArea() const { return getLocalBounds().toFloat().reduced (10.0f, 0.0f).withTrimmedTop (20.0f).withTrimmedBottom (22.0f); }
+
+float TimelineView::barToX (double bar) const
+{
+    const auto a = laneArea();
+    const int bars = juce::jmax (16, proc.song.bars);
+    return a.getX() + (float) (bar / bars) * a.getWidth();
+}
+
+double TimelineView::xToBar (float x) const
+{
+    const auto a = laneArea();
+    const int bars = juce::jmax (16, proc.song.bars);
+    return (x - a.getX()) / a.getWidth() * (double) bars;
+}
+
+int TimelineView::boxAt (float x) const
+{
+    const int bar = (int) std::floor (xToBar (x));
+    return proc.song.boxAtBar (bar);
+}
+
+void TimelineView::paint (juce::Graphics& g)
+{
+    shinyPanel (g, getLocalBounds().toFloat(), 6.0f);
+    const auto a = laneArea();
+    auto& song = proc.song;
+    if (song.boxes.empty())
+    {
+        g.setColour (fileOver ? red : redDim);
+        const float dash[2] = { 6.0f, 5.0f };
+        juce::Path p, d;
+        p.addRoundedRectangle (a.reduced (2.0f), 6.0f);
+        juce::PathStrokeType (1.4f).createDashedStroke (d, p, dash, 2);
+        g.fillPath (d);
+        g.setColour (fileOver ? text : grey);
+        g.setFont (wfont (15.0f, true));
+        g.drawText (song.scratch() ? "Drag parts from the palette below onto the timeline" : "DROP YOUR TRACK HERE (a bounce from bar 1)", a.toNearestInt(), juce::Justification::centred);
+        g.setFont (wfont (12.0f));
+        if (! song.scratch())
+            g.drawText ("or press LEARN and play your track in Ableton - or START FROM SCRATCH", a.toNearestInt().translated (0, 24), juce::Justification::centred);
+        return;
+    }
+    const int sel = proc.selectedIndex();
+    // learned kicks, bar by bar, along the top
+    if (! song.kickMap.empty())
+        for (int i = 0; i < (int) song.kickMap.size() && i < song.bars; ++i)
+        {
+            const char c = song.kickMap[(size_t) i];
+            if (c != 'K' && c != 'k') continue;
+            g.setColour (c == 'K' ? red.withAlpha (0.8f) : red.withAlpha (0.4f));
+            g.fillRect (juce::Rectangle<float> (barToX (i) + 0.5f, 6.0f, juce::jmax (1.0f, barToX (i + 1) - barToX (i) - 1.0f), 6.0f));
+        }
+    g.setColour (grey);
+    g.setFont (wfont (10.0f));
+    if (! song.kickMap.empty()) g.drawText ("kicks", juce::Rectangle<int> ((int) a.getRight() - 40, 2, 38, 12), juce::Justification::centredRight);
+    for (int i = 0; i < (int) song.boxes.size(); ++i)
+    {
+        const auto& b = song.boxes[(size_t) i];
+        auto r = juce::Rectangle<float> (barToX (b.start), a.getY(), barToX (b.end()) - barToX (b.start), a.getHeight()).reduced (0.5f, 0.0f);
+        if (b.type == bb::BoxType::Empty)
+        {
+            g.setColour (grey.withAlpha (0.6f));
+            const float dash[2] = { 4.0f, 4.0f };
+            juce::Path p, d;
+            p.addRoundedRectangle (r.reduced (1.0f), 3.0f);
+            juce::PathStrokeType (1.0f).createDashedStroke (d, p, dash, 2);
+            g.fillPath (d);
+            g.setFont (wfont (16.0f, true));
+            g.drawText ("+", r.toNearestInt(), juce::Justification::centred);
+            continue;
+        }
+        const bool drop = bb::isDropType (b.type);
+        if (drop)
+        {
+            const double e = bb::boxEnergy (song, i);
+            const bool ignored = b.type == bb::BoxType::Outro && ! song.scratch();
+            juce::ColourGradient gr (red.withAlpha (ignored ? 0.15f : (float) (0.35 + 0.55 * e)), r.getX(), r.getY(), redDim.withAlpha (ignored ? 0.15f : 0.9f), r.getX(), r.getBottom(), false);
+            g.setGradientFill (gr);
+            g.fillRoundedRectangle (r, 3.0f);
+            // energy line
+            g.setColour (juce::Colours::white.withAlpha (0.5f));
+            const float ey = r.getBottom() - 4.0f - (float) e * (r.getHeight() * 0.35f);
+            if (! ignored) g.drawHorizontalLine ((int) ey, r.getX() + 2.0f, r.getRight() - 2.0f);
+        }
+        else
+        {
+            g.setColour (b.type == bb::BoxType::IntroHalf ? panel2.brighter (0.06f) : bg.brighter (0.05f));
+            g.fillRoundedRectangle (r, 3.0f);
+            g.setColour (redDim.brighter (0.2f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+            if (b.type == bb::BoxType::Full)
+            {
+                const std::string lay = bb::fullLayout (song, i, proc.genOptions());
+                for (int k = 0; k < (int) lay.size(); ++k)
+                {
+                    const auto c = layoutColour (lay[(size_t) k]);
+                    if (c.isTransparent()) continue;
+                    g.setColour (c);
+                    g.fillRect (juce::Rectangle<float> (barToX (b.start + k) + 0.5f, r.getBottom() - 12.0f, juce::jmax (1.0f, barToX (b.start + k + 1) - barToX (b.start + k) - 1.0f), 9.0f));
+                }
+            }
+        }
+        if (i == sel)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.18f));
+            g.fillRoundedRectangle (r, 3.0f);
+            g.setColour (juce::Colours::white);
+            g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 2.0f);
+        }
+        if (r.getWidth() > 18.0f)
+        {
+            g.setColour (text);
+            g.setFont (wfont (r.getWidth() > 60 ? 12.0f : 10.0f, true));
+            juce::String lbl = shortName (b.type);
+            if (r.getWidth() > 44) lbl << " " << b.len;
+            if (b.pinned && r.getWidth() > 70) lbl << " *";
+            g.drawFittedText (lbl, r.reduced (3.0f, 4.0f).toNearestInt().withHeight (16), juce::Justification::centredLeft, 1);
+        }
+    }
+    // ruler
+    g.setFont (wfont (10.0f));
+    const int bars = juce::jmax (16, song.bars);
+    const int step = bars <= 64 ? 4 : bars <= 160 ? 8 : 16;
+    for (int b = 0; b <= bars; b += step)
+    {
+        const float x = barToX (b);
+        g.setColour (line.brighter (0.3f));
+        g.drawVerticalLine ((int) x, a.getBottom(), a.getBottom() + 4.0f);
+        g.setColour (grey);
+        g.drawText (juce::String (b + song.songStartBar), juce::Rectangle<int> ((int) x + 2, (int) a.getBottom() + 3, 40, 14), juce::Justification::centredLeft);
+    }
+    // playheads
+    double ph = -1.0;
+    if (proc.isSync() && proc.hostSongBeat() >= 0) ph = proc.hostSongBeat() / 4.0;
+    else if (proc.isBoxPreviewing() && sel >= 0 && proc.previewBeat() >= 0) ph = song.boxes[(size_t) sel].start + proc.previewBeat() / 4.0;
+    if (ph >= 0)
+    {
+        g.setColour (juce::Colours::white);
+        g.fillRect (juce::Rectangle<float> (barToX (ph) - 1.0f, a.getY() - 4.0f, 2.0f, a.getHeight() + 8.0f));
+    }
+    if (drag == Drag::Move && moveTarget >= 0 && moveTarget < (int) song.boxes.size())
+    {
+        g.setColour (juce::Colours::white);
+        const float x = barToX (song.boxes[(size_t) moveTarget].start);
+        g.fillRect (juce::Rectangle<float> (x - 2.0f, a.getY() - 6.0f, 4.0f, a.getHeight() + 12.0f));
+    }
+    if (dropX >= 0)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.8f));
+        g.fillRect (juce::Rectangle<float> ((float) dropX - 1.5f, a.getY() - 6.0f, 3.0f, a.getHeight() + 12.0f));
+    }
+    if (fileOver)
+    {
+        g.setColour (red.withAlpha (0.2f));
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+    }
+}
+
+void TimelineView::mouseMove (const juce::MouseEvent& e)
+{
+    const int i = boxAt ((float) e.x);
+    auto cur = juce::MouseCursor::NormalCursor;
+    if (i >= 0 && proc.song.boxes[(size_t) i].type != bb::BoxType::Empty)
+    {
+        const auto& b = proc.song.boxes[(size_t) i];
+        const float ex = (float) e.x;
+        if (std::abs (ex - barToX (b.end())) < 5.0f || (! proc.song.scratch() && std::abs (ex - barToX (b.start)) < 5.0f)) cur = juce::MouseCursor::LeftRightResizeCursor;
+    }
+    setMouseCursor (cur);
+}
+
+void TimelineView::mouseDown (const juce::MouseEvent& e)
+{
+    drag = Drag::None;
+    const int i = boxAt ((float) e.x);
+    if (i < 0) return;
+    const auto& b = proc.song.boxes[(size_t) i];
+    if (e.mods.isPopupMenu()) { ed.select (b.uid); showMenu (i, (int) std::floor (xToBar ((float) e.x))); return; }
+    ed.select (b.uid);
+    if (b.type == bb::BoxType::Empty) return;
+    before = proc.song;
+    dragIndex = i;
+    const float ex = (float) e.x;
+    if (std::abs (ex - barToX (b.end())) < 5.0f) drag = Drag::Right;
+    else if (! proc.song.scratch() && std::abs (ex - barToX (b.start)) < 5.0f) drag = Drag::Left;
+    else if (proc.song.scratch()) drag = Drag::Move;
+}
+
+void TimelineView::mouseDrag (const juce::MouseEvent& e)
+{
+    if (drag == Drag::None || dragIndex < 0) return;
+    if (drag == Drag::Move)
+    {
+        moveTarget = juce::jlimit (0, (int) proc.song.boxes.size() - 1, boxAt ((float) e.x) < 0 ? (int) proc.song.boxes.size() - 1 : boxAt ((float) e.x));
+        repaint();
+        return;
+    }
+    // resize from the state when the drag started, so the gaps don't pile up
+    proc.song = before;
+    const auto& b = proc.song.boxes[(size_t) dragIndex];
+    const int bar = (int) std::lround (xToBar ((float) e.x));
+    if (drag == Drag::Right) bb::resizeBox (proc.song, dragIndex, b.start, juce::jmax (b.start + 1, bar));
+    else bb::resizeBox (proc.song, dragIndex, juce::jmin (b.end() - 1, bar), b.end());
+    ed.edited();
+}
+
+void TimelineView::mouseUp (const juce::MouseEvent&)
+{
+    if (drag == Drag::Move && moveTarget >= 0 && moveTarget != dragIndex)
+    {
+        bb::moveBox (proc.song, dragIndex, moveTarget);
+        ed.edited();
+    }
+    else if (drag == Drag::Left || drag == Drag::Right)
+        ed.setStatus ("Resized - the MIDI has been rebuilt");
+    drag = Drag::None;
+    moveTarget = -1;
+    repaint();
+}
+
+void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    const int i = boxAt ((float) e.x);
+    if (i >= 0 && proc.song.boxes[(size_t) i].type == bb::BoxType::Empty) showMenu (i, (int) std::floor (xToBar ((float) e.x)));
+}
+
+void TimelineView::showMenu (int index, int bar)
+{
+    auto& song = proc.song;
+    const auto b = song.boxes[(size_t) index];
+    juce::PopupMenu m, types;
+    int id = 100;
+    for (auto t : { bb::BoxType::IntroHalf, bb::BoxType::IntroFull, bb::BoxType::Drop, bb::BoxType::SmallMini, bb::BoxType::Mini, bb::BoxType::Filler, bb::BoxType::Full, bb::BoxType::Outro })
+        types.addItem (id + (int) t, bb::typeName (t), true, b.type == t);
+    m.addSectionHeader (b.type == bb::BoxType::Empty ? juce::String ("Empty space, bars ") + juce::String (b.start + 1) + "-" + juce::String (b.end())
+                                                     : juce::String (bb::typeName (b.type)) + ", bars " + juce::String (b.start + 1) + "-" + juce::String (b.end()));
+    m.addSubMenu (b.type == bb::BoxType::Empty ? "Add a box here" : "Change type", types);
+    if (b.type != bb::BoxType::Empty)
+    {
+        m.addItem (1, "Split at bar " + juce::String (bar + 1), bar > b.start && bar < b.end());
+        m.addItem (2, "Merge with the next box", index + 1 < (int) song.boxes.size());
+        if (song.scratch()) m.addItem (3, "Duplicate");
+        m.addItem (4, song.scratch() ? "Delete" : "Delete (leaves an empty space)");
+        if (bb::isBreak (b.type) && b.type != bb::BoxType::IntroHalf) m.addItem (5, b.pinned ? "Let the type follow the length" : "Keep this type whatever the length", true, b.pinned);
+    }
+    juce::Component::SafePointer<TimelineView> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [safe, index, bar] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        auto& p = safe->proc;
+        auto& s = p.song;
+        if (index >= (int) s.boxes.size()) return;
+        if (r >= 100)
+        {
+            const auto t = (bb::BoxType) (r - 100);
+            if (s.boxes[(size_t) index].type == bb::BoxType::Empty) bb::fillEmpty (s, index, t);
+            else bb::setType (s, index, t);
+        }
+        else if (r == 1) bb::splitBox (s, index, bar);
+        else if (r == 2) bb::mergeWithNext (s, index);
+        else if (r == 3) bb::duplicateBox (s, index);
+        else if (r == 4) bb::removeBox (s, index);
+        else if (r == 5) { auto& bx = s.boxes[(size_t) index]; bx.pinned = ! bx.pinned; bb::normalise (s); }
+        if (index < (int) s.boxes.size()) p.selectedUid = s.boxes[(size_t) juce::jmin (index, (int) s.boxes.size() - 1)].uid;
+        safe->ed.edited (true);
+    });
+}
+
+bool TimelineView::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& f : files) if (isAudioFile (f)) { fileOver = true; repaint(); return true; }
+    return false;
+}
+
+void TimelineView::filesDropped (const juce::StringArray& files, int, int)
+{
+    fileOver = false;
+    repaint();
+    for (auto& f : files)
+        if (isAudioFile (f))
+        {
+            juce::String err;
+            if (! proc.learnFromFile (juce::File (f), err)) ed.setStatus (err, true);
+            return;
+        }
+}
+
+bool TimelineView::isInterestedInDragSource (const SourceDetails& d) { return d.description.toString().startsWith ("part:"); }
+
+void TimelineView::itemDropped (const SourceDetails& d)
+{
+    dropX = -1;
+    auto& s = proc.song;
+    const auto parts = juce::StringArray::fromTokens (d.description.toString(), ":", "");
+    const auto t = bb::typeFromId (parts[1].toStdString());
+    const int len = parts[2].getIntValue();
+    const int bar = (int) std::lround (xToBar ((float) d.localPosition.x));
+    if (s.scratch() || s.mode == bb::Mode::None)
+    {
+        if (s.mode == bb::Mode::None) { s.mode = bb::Mode::Scratch; s.bpm = proc.getHostBpm(); }
+        // insert before the box under the drop point (or at the end)
+        int at = (int) s.boxes.size();
+        for (int i = 0; i < (int) s.boxes.size(); ++i)
+            if (bar <= s.boxes[(size_t) i].start + s.boxes[(size_t) i].len / 2) { at = i; break; }
+        const int idx = bb::addBox (s, t, len, at);
+        proc.selectedUid = s.boxes[(size_t) idx].uid;
+        ed.edited (true);
+        return;
+    }
+    const int i = s.boxAtBar (bar);
+    if (i >= 0 && s.boxes[(size_t) i].type == bb::BoxType::Empty)
+    {
+        bb::fillEmpty (s, i, t);
+        proc.selectedUid = s.boxes[(size_t) i].uid;
+        ed.edited (true);
+    }
+    else ed.setStatus ("On a learned track, drop parts into an empty space (shrink a box first)", true);
+}
+
+void PartButton::mouseDrag (const juce::MouseEvent& e)
+{
+    if (e.getDistanceFromDragStart() < 6) return;
+    if (auto* c = juce::DragAndDropContainer::findParentDragContainerFor (this))
+        if (! c->isDragAndDropActive())
+            c->startDragging (juce::String ("part:") + bb::typeId (type) + ":" + juce::String (defLen), this);
+}
+
+// ================================================================ lanes
+void LaneGrid::rebuild()
+{
+    for (auto& r : rows) { removeChildComponent (r.mute.get()); removeChildComponent (r.lock.get()); removeChildComponent (r.solo.get()); removeChildComponent (r.drag.get()); }
+    rows.clear();
+    boxIndex = proc.selectedIndex();
+    dropBox = false;
+    if (boxIndex >= 0)
+    {
+        const auto& b = proc.song.boxes[(size_t) boxIndex];
+        dropBox = bb::isDropType (b.type);
+        if (b.type != bb::BoxType::Empty)
+        {
+            if (dropBox)
+            {
+                for (int i = 0; i < (int) proc.song.dropLanes.size(); ++i)
+                {
+                    const auto& l = proc.song.dropLanes[(size_t) i];
+                    if (! l.enabled || (l.role == bb::Role::Kick && ! proc.song.scratch())) continue;
+                    rows.push_back ({ i, juce::String (l.name), BbProcessor::dropKey (l.uid), BbProcessor::laneKeyDrop (l.uid), {}, {}, {}, {} });
+                }
+            }
+            else
+                for (int i = 0; i < bb::kNumBreakLanes; ++i)
+                    rows.push_back ({ i, juce::String (bb::breakLaneName (i)), BbProcessor::breakKey (i), BbProcessor::laneKeyBreak (i), {}, {}, {}, {} });
+        }
+    }
+    for (auto& r : rows)
+    {
+        const int lane = r.lane;
+        r.mute = std::make_unique<juce::TextButton> ("M");
+        r.mute->setTooltip ("Mute this lane in this box");
+        r.mute->onClick = [this, lane]
+        {
+            const int idx = proc.selectedIndex();
+            bb::setLaneMuted (proc.song, idx, lane, ! bb::isLaneMuted (proc.song, idx, lane));
+            ed.edited();
+        };
+        r.lock = std::make_unique<juce::TextButton> ("L");
+        r.lock->setTooltip ("Lock this lane: DICE changes everything else");
+        r.lock->onClick = [this, lane]
+        {
+            const int idx = proc.selectedIndex();
+            if (bb::isLaneLocked (proc.song, idx, lane)) bb::unlockLane (proc.song, idx, lane);
+            else bb::lockLane (proc.song, idx, lane, proc.genOptions());
+            ed.edited();
+        };
+        r.solo = std::make_unique<juce::TextButton> ("S");
+        r.solo->setTooltip ("Solo this lane in the preview");
+        const int sk = r.soloKey;
+        r.solo->onClick = [this, sk] { proc.setSoloKey (sk); refreshNotes(); };
+        r.drag = std::make_unique<DragOut> ("", [this, lane] { return proc.laneMidiForDrag (lane); });
+        r.drag->setTooltip (dropBox ? "Drag this lane into Ableton: one clip for the whole song (drops only), drop it at bar 1"
+                                    : "Drag this lane of this breakdown into Ableton, at the box's first bar");
+        for (juce::Component* c : { (juce::Component*) r.mute.get(), (juce::Component*) r.lock.get(), (juce::Component*) r.solo.get(), (juce::Component*) r.drag.get() })
+            addAndMakeVisible (c);
+    }
+    resized();
+    refreshNotes();
+}
+
+void LaneGrid::refreshNotes()
+{
+    notes = boxIndex >= 0 ? proc.boxNotes (boxIndex) : std::vector<bb::Note>();
+    for (auto& r : rows)
+    {
+        r.mute->setToggleState (bb::isLaneMuted (proc.song, boxIndex, r.lane), juce::dontSendNotification);
+        r.lock->setToggleState (bb::isLaneLocked (proc.song, boxIndex, r.lane), juce::dontSendNotification);
+        r.solo->setToggleState (proc.getSoloKey() == r.soloKey, juce::dontSendNotification);
+        bool has = false;
+        for (auto& n : notes) if (n.lane == r.lane) { has = true; break; }
+        r.drag->active = dropBox ? true : has;
+    }
+    repaint();
+}
+
+juce::Rectangle<int> LaneGrid::rowBounds (int i) const
+{
+    const int n = juce::jmax (1, (int) rows.size());
+    const int rh = juce::jmin (36, (getHeight() - headerH - 6) / n);
+    return juce::Rectangle<int> (4, headerH + 2 + i * rh, getWidth() - 8, rh);
+}
+
+int LaneGrid::rowAt (int y) const
+{
+    for (int i = 0; i < (int) rows.size(); ++i) if (rowBounds (i).contains (8, y)) return i;
+    return -1;
+}
+
+void LaneGrid::resized()
+{
+    for (int i = 0; i < (int) rows.size(); ++i)
+    {
+        auto r = rowBounds (i);
+        const int bh = juce::jlimit (14, 24, r.getHeight() - 4), y = r.getCentreY() - bh / 2;
+        int x = r.getX() + nameW - 4 * (bh + 4) - 18;
+        rows[(size_t) i].mute->setBounds (x, y, bh, bh); x += bh + 3;
+        rows[(size_t) i].lock->setBounds (x, y, bh, bh); x += bh + 3;
+        rows[(size_t) i].solo->setBounds (x, y, bh, bh); x += bh + 4;
+        rows[(size_t) i].drag->setBounds (x, y, bh + 20, bh);
+    }
+}
+
+void LaneGrid::paint (juce::Graphics& g)
+{
+    shinyPanel (g, getLocalBounds().toFloat(), 6.0f);
+    g.setFont (wfont (11.0f, true));
+    g.setColour (red);
+    if (boxIndex < 0 || rows.empty())
+    {
+        g.setColour (grey);
+        g.setFont (wfont (13.0f));
+        g.drawText (boxIndex < 0 ? "Select a box on the timeline" : "Pick what this space should be (left)", getLocalBounds(), juce::Justification::centred);
+        return;
+    }
+    const auto& b = proc.song.boxes[(size_t) boxIndex];
+    const juce::String head = dropBox ? "DROP LANES  -  each lane drags as ONE clip for the whole song (drops only), drop it at bar " + juce::String (proc.song.songStartBar)
+                                      : "BREAKDOWN LANES  -  drag a lane (or all lanes) into Ableton at bar " + juce::String (proc.song.songStartBar + b.start);
+    g.drawText (head, juce::Rectangle<int> (10, 2, getWidth() - 20, headerH - 2), juce::Justification::centredLeft);
+    const int nx = nameW + 8, nw = getWidth() - nx - 8;
+    const double total = b.len * 4.0 + (bb::isBreak (b.type) ? 1.0 : 0.0);
+    auto bx = [&] (double beat) { return (float) nx + (float) (beat / total) * (float) nw; };
+    for (int i = 0; i < (int) rows.size(); ++i)
+    {
+        auto r = rowBounds (i);
+        const auto& row = rows[(size_t) i];
+        g.setColour (i % 2 ? panel2.withAlpha (0.5f) : bg.withAlpha (0.5f));
+        g.fillRect (r);
+        if (i == hoverRow) { g.setColour (red.withAlpha (0.25f)); g.fillRect (r); }
+        g.setColour (text);
+        g.setFont (wfont (juce::jmin (13.0f, (float) r.getHeight() * 0.48f), true));
+        const auto smp = proc.laneSampleName (row.key);
+        const int textW = nameW - 4 * (juce::jlimit (14, 24, r.getHeight() - 4) + 4) - 26;
+        if (smp.isNotEmpty() && r.getHeight() >= 26)
+        {
+            g.drawFittedText (row.name, r.withWidth (textW).withTrimmedLeft (6).withHeight (r.getHeight() / 2 + 2), juce::Justification::bottomLeft, 1);
+            g.setColour (red.brighter (0.3f));
+            g.setFont (wfont (10.0f));
+            g.drawFittedText (smp, r.withWidth (textW).withTrimmedLeft (6).withTrimmedTop (r.getHeight() / 2 + 1), juce::Justification::topLeft, 1);
+        }
+        else
+            g.drawFittedText (row.name + (smp.isNotEmpty() ? " *" : ""), r.withWidth (textW).withTrimmedLeft (6), juce::Justification::centredLeft, 1);
+        // bars
+        g.setColour (line);
+        for (int bar = 0; bar <= b.len; ++bar) g.drawVerticalLine ((int) bx (bar * 4.0), (float) r.getY(), (float) r.getBottom());
+        const bool muted = bb::isLaneMuted (proc.song, boxIndex, row.lane);
+        for (auto& n : notes)
+        {
+            if (n.lane != row.lane) continue;
+            const float x = bx (n.beat), w = juce::jmax (2.0f, bx (n.beat + n.len) - x - 1.0f);
+            g.setColour ((muted ? grey : red).withAlpha (0.35f + 0.65f * (float) n.vel / 127.0f));
+            g.fillRect (juce::Rectangle<float> (x, (float) r.getY() + 3.0f, w, (float) r.getHeight() - 6.0f));
+        }
+    }
+    // bar numbers
+    g.setColour (grey);
+    g.setFont (wfont (9.5f));
+    const int step = b.len <= 8 ? 1 : b.len <= 16 ? 2 : b.len <= 32 ? 4 : 8;
+    for (int bar = 0; bar < b.len; bar += step)
+        g.drawText (juce::String (proc.song.songStartBar + b.start + bar), juce::Rectangle<int> ((int) bx (bar * 4.0) + 2, getHeight() - 14, 30, 12), juce::Justification::centredLeft);
+    if (proc.isBoxPreviewing() && proc.previewBeat() >= 0)
+    {
+        g.setColour (juce::Colours::white);
+        g.fillRect (juce::Rectangle<float> (bx (proc.previewBeat()) - 1.0f, (float) headerH, 2.0f, (float) getHeight() - headerH - 16.0f));
+    }
+}
+
+void LaneGrid::mouseDown (const juce::MouseEvent& e)
+{
+    const int i = rowAt (e.y);
+    if (i >= 0 && e.x < nameW - 110 && e.mods.isPopupMenu()) laneMenu (i);
+    else if (i >= 0 && e.x < nameW - 110) laneMenu (i);
+}
+
+void LaneGrid::laneMenu (int i)
+{
+    const auto key = rows[(size_t) i].key;
+    const auto name = rows[(size_t) i].name;
+    juce::PopupMenu m;
+    m.addSectionHeader (name + " sound");
+    m.addItem (1, "Load a sample...");
+    m.addItem (2, "Use the built-in sound", proc.laneSampleName (key).isNotEmpty());
+    juce::Component::SafePointer<LaneGrid> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [safe, key, name] (int r)
+    {
+        if (safe == nullptr) return;
+        if (r == 2) { safe->proc.clearLaneSample (key); return; }
+        if (r != 1) return;
+        safe->chooser = std::make_unique<juce::FileChooser> ("Sample for " + name, juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+        safe->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe, key] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr || ! fc.getResult().existsAsFile()) return;
+            juce::String err;
+            if (! safe->proc.loadLaneSample (key, fc.getResult(), err)) safe->ed.setStatus (err, true);
+        });
+    });
+}
+
+bool LaneGrid::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& f : files) if (isAudioFile (f)) return ! rows.empty();
+    return false;
+}
+
+void LaneGrid::filesDropped (const juce::StringArray& files, int, int y)
+{
+    hoverRow = -1;
+    const int i = rowAt (y);
+    if (i < 0) return;
+    for (auto& f : files)
+        if (isAudioFile (f))
+        {
+            juce::String err;
+            if (proc.loadLaneSample (rows[(size_t) i].key, juce::File (f), err)) ed.setStatus (rows[(size_t) i].name + " now plays " + juce::File (f).getFileName());
+            else ed.setStatus (err, true);
+            return;
+        }
+}
+
+// ================================================================ lane manager
+LaneManager::LaneManager (BbEditor& e, BbProcessor& p) : ed (e), proc (p)
+{
+    view.setViewedComponent (&content, false);
+    view.setScrollBarsShown (true, false);
+    addAndMakeVisible (view);
+    addBtn.onClick = [this]
+    {
+        int uid = 1;
+        for (auto& l : proc.song.dropLanes) uid = juce::jmax (uid, l.uid + 1);
+        bb::DropLane l;
+        l.uid = uid;
+        l.name = "Perc " + std::to_string (uid);
+        l.role = bb::Role::Conga;
+        proc.song.dropLanes.push_back (l);
+        rebuild();
+        ed.edited (true);
+    };
+    resetBtn.onClick = [this] { proc.song.dropLanes = bb::defaultDropLanes(); rebuild(); ed.edited (true); };
+    doneBtn.onClick = [this] { ed.showLaneManager (false); };
+    for (auto* b : { &addBtn, &resetBtn, &doneBtn }) addAndMakeVisible (*b);
+}
+
+void LaneManager::rebuild()
+{
+    rows.clear();
+    content.removeAllChildren();
+    auto& lanes = proc.song.dropLanes;
+    for (int i = 0; i < (int) lanes.size(); ++i)
+    {
+        Row r;
+        const int uid = lanes[(size_t) i].uid;
+        auto idxOf = [this, uid] { for (int k = 0; k < (int) proc.song.dropLanes.size(); ++k) if (proc.song.dropLanes[(size_t) k].uid == uid) return k; return -1; };
+        r.on = std::make_unique<juce::ToggleButton>();
+        r.on->setToggleState (lanes[(size_t) i].enabled, juce::dontSendNotification);
+        r.on->setColour (juce::ToggleButton::tickColourId, red);
+        r.on->onClick = [this, idxOf, t = r.on.get()] { const int k = idxOf(); if (k >= 0) { proc.song.dropLanes[(size_t) k].enabled = t->getToggleState(); ed.edited (true); } };
+        r.name = std::make_unique<juce::TextEditor>();
+        r.name->setText (lanes[(size_t) i].name, false);
+        r.name->onTextChange = [this, idxOf, t = r.name.get()] { const int k = idxOf(); if (k >= 0) { proc.song.dropLanes[(size_t) k].name = t->getText().toStdString(); ed.edited (true); } };
+        r.role = std::make_unique<juce::ComboBox>();
+        for (int k = 0; k < (int) bb::Role::Count; ++k) r.role->addItem (bb::roleName ((bb::Role) k), k + 1);
+        r.role->setSelectedId ((int) lanes[(size_t) i].role + 1, juce::dontSendNotification);
+        r.role->onChange = [this, idxOf, t = r.role.get()] { const int k = idxOf(); if (k >= 0) { proc.song.dropLanes[(size_t) k].role = (bb::Role) (t->getSelectedId() - 1); ed.edited (true); } };
+        r.note = std::make_unique<juce::Slider> (juce::Slider::IncDecButtons, juce::Slider::TextBoxLeft);
+        r.note->textFromValueFunction = [] (double v) { return noteName ((int) v) + " (" + juce::String ((int) v) + ")"; };
+        r.note->valueFromTextFunction = [] (const juce::String& t) { return (double) t.fromFirstOccurrenceOf ("(", false, false).getIntValue(); };
+        r.note->setRange (0, 127, 1);
+        r.note->setValue (lanes[(size_t) i].note, juce::dontSendNotification);
+        r.note->updateText();
+        r.note->setTextBoxStyle (juce::Slider::TextBoxLeft, false, 70, 22);
+        r.note->setTooltip ("MIDI note this lane writes. C3 (60) plays a Simpler at the sample's own pitch");
+        r.note->onValueChange = [this, idxOf, t = r.note.get()] { const int k = idxOf(); if (k >= 0) { proc.song.dropLanes[(size_t) k].note = (int) t->getValue(); ed.edited(); } };
+        r.up = std::make_unique<juce::TextButton> ("^");
+        r.up->onClick = [this, idxOf] { const int k = idxOf(); if (k > 0) { std::swap (proc.song.dropLanes[(size_t) k], proc.song.dropLanes[(size_t) k - 1]); rebuild(); ed.edited (true); } };
+        r.down = std::make_unique<juce::TextButton> ("v");
+        r.down->onClick = [this, idxOf] { const int k = idxOf(); if (k >= 0 && k + 1 < (int) proc.song.dropLanes.size()) { std::swap (proc.song.dropLanes[(size_t) k], proc.song.dropLanes[(size_t) k + 1]); rebuild(); ed.edited (true); } };
+        r.del = std::make_unique<juce::TextButton> ("x");
+        r.del->onClick = [this, idxOf] { const int k = idxOf(); if (k >= 0) { proc.song.dropLanes.erase (proc.song.dropLanes.begin() + k); rebuild(); ed.edited (true); } };
+        for (juce::Component* c : { (juce::Component*) r.on.get(), (juce::Component*) r.name.get(), (juce::Component*) r.role.get(), (juce::Component*) r.note.get(),
+                                    (juce::Component*) r.up.get(), (juce::Component*) r.down.get(), (juce::Component*) r.del.get() })
+            content.addAndMakeVisible (c);
+        rows.push_back (std::move (r));
+    }
+    resized();
+}
+
+void LaneManager::paint (juce::Graphics& g)
+{
+    g.setColour (bg.withAlpha (0.97f));
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+    g.setColour (red);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 6.0f, 1.4f);
+    g.setFont (wfont (13.0f, true));
+    g.drawText ("DROP LANES  -  on/off, name, sound type, MIDI note, order", juce::Rectangle<int> (12, 6, getWidth() - 24, 20), juce::Justification::centredLeft);
+}
+
+void LaneManager::resized()
+{
+    view.setBounds (8, 30, getWidth() - 16, getHeight() - 76);
+    const int rh = 30, w = view.getWidth() - 14;
+    content.setSize (w, juce::jmax (view.getHeight(), (int) rows.size() * rh));
+    for (int i = 0; i < (int) rows.size(); ++i)
+    {
+        auto& r = rows[(size_t) i];
+        const int y = i * rh + 3;
+        r.on->setBounds (4, y, 26, 24);
+        r.name->setBounds (34, y, 180, 24);
+        r.role->setBounds (220, y, 170, 24);
+        r.note->setBounds (396, y, 160, 24);
+        r.up->setBounds (w - 96, y, 28, 24);
+        r.down->setBounds (w - 64, y, 28, 24);
+        r.del->setBounds (w - 32, y, 28, 24);
+    }
+    addBtn.setBounds (8, getHeight() - 40, 120, 30);
+    resetBtn.setBounds (136, getHeight() - 40, 130, 30);
+    doneBtn.setBounds (getWidth() - 108, getHeight() - 40, 100, 30);
+}
+
+// ================================================================ editor
+BbEditor::BbEditor (BbProcessor& p)
+    : AudioProcessorEditor (&p), proc (p), timeline (*this, p), lanes (*this, p), laneMgr (*this, p),
+      dragAll ("DRAG ALL LANES", [this] { return proc.allLanesMidiForDrag(); }),
+      dragBreaks ("DRAG ALL BREAKS", [this] { return proc.allBreaksMidiForDrag(); })
+{
+    setLookAndFeel (&look);
+
+    learnBtn.setTooltip ("Put this plugin on your Main, press LEARN, then play your track in Ableton from its first bar");
+    learnBtn.onClick = [this] { if (proc.isLiveLearning()) proc.stopLiveLearn(); else proc.startLiveLearn(); refreshButtons(); };
+    fileBtn.setTooltip ("Choose a bounce of your track (starting at bar 1) - or drag it onto the timeline");
+    fileBtn.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Choose your track (a bounce from bar 1)", juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        {
+            if (! fc.getResult().existsAsFile()) return;
+            juce::String err;
+            if (! proc.learnFromFile (fc.getResult(), err)) setStatus (err, true);
+        });
+    };
+    for (auto& t : bb::templateNames()) templateBox.addItem (t, templateBox.getNumItems() + 1);
+    templateBox.setSelectedId (1, juce::dontSendNotification);
+    templateBox.setTooltip ("The structure to start from");
+    scratchBtn.setTooltip ("Build an arrangement yourself: drag parts onto the timeline and stretch them bar by bar");
+    scratchBtn.onClick = [this]
+    {
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        if (! proc.song.boxes.empty() && now > scratchConfirmUntil)
+        {
+            scratchConfirmUntil = now + 3000.0;
+            scratchBtn.setButtonText ("CLICK AGAIN TO REPLACE");
+            setStatus ("Starting from scratch replaces the current timeline - click again to confirm", true);
+            return;
+        }
+        scratchConfirmUntil = 0.0;
+        scratchBtn.setButtonText ("START FROM SCRATCH");
+        proc.startScratch (templateBox.getText());
+    };
+    startBarLbl.setText ("Song bar 1 = Ableton bar", juce::dontSendNotification);
+    startBarLbl.setFont (wfont (11.0f, true));
+    startBarLbl.setColour (juce::Label::textColourId, grey);
+    startBarLbl.setJustificationType (juce::Justification::centredRight);
+    startBar.setRange (1, 999, 1);
+    startBar.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 50, 24);
+    startBar.setTooltip ("Where your track starts in Ableton's arrangement - used for PLAY WITH ABLETON and the drop bars");
+    startBar.onValueChange = [this] { if (! updating) { proc.song.songStartBar = (int) startBar.getValue(); edited(); } };
+    for (juce::Component* c : { (juce::Component*) &learnBtn, (juce::Component*) &fileBtn, (juce::Component*) &scratchBtn, (juce::Component*) &templateBox,
+                                (juce::Component*) &startBarLbl, (juce::Component*) &startBar })
+        addAndMakeVisible (c);
+
+    addAndMakeVisible (timeline);
+    for (auto& pt : partList())
+    {
+        auto b = std::make_unique<PartButton> (pt.first, pt.second);
+        b->setButtonText (juce::String (bb::typeName (pt.first)).toUpperCase());
+        b->setTooltip ("Drag onto the timeline, or click to add it after the selected box");
+        const auto t = pt.first;
+        const int len = pt.second;
+        b->onClick = [this, t, len]
+        {
+            auto& s = proc.song;
+            if (s.mode == bb::Mode::None) { s.mode = bb::Mode::Scratch; s.bpm = proc.getHostBpm(); }
+            if (! s.scratch()) { setStatus ("On a learned track, shrink a box and drop a part into the empty space", true); return; }
+            const int sel = proc.selectedIndex();
+            const int idx = bb::addBox (s, t, len, sel >= 0 ? sel + 1 : -1);
+            proc.selectedUid = s.boxes[(size_t) idx].uid;
+            edited (true);
+        };
+        addAndMakeVisible (*b);
+        parts.push_back (std::move (b));
+    }
+
+    title.setFont (wfont (16.0f, true));
+    title.setColour (juce::Label::textColourId, text);
+    info.setFont (wfont (11.5f));
+    info.setColour (juce::Label::textColourId, grey);
+    info.setJustificationType (juce::Justification::topLeft);
+    for (auto t : { bb::BoxType::IntroHalf, bb::BoxType::IntroFull, bb::BoxType::Drop, bb::BoxType::SmallMini, bb::BoxType::Mini, bb::BoxType::Filler, bb::BoxType::Full, bb::BoxType::Outro })
+        typeBox.addItem (bb::typeName (t), (int) t + 1);
+    typeBox.setTooltip ("Change what this box is. A type picked here stays, whatever the length");
+    typeBox.onChange = [this]
+    {
+        if (updating) return;
+        const int idx = proc.selectedIndex();
+        if (idx >= 0) { bb::setType (proc.song, idx, (bb::BoxType) (typeBox.getSelectedId() - 1)); edited (true); }
+    };
+    diceBtn.getProperties().set ("big", true);
+    diceBtn.setTooltip ("A new pattern with the same settings");
+    diceBtn.onClick = [this] { const int i = proc.selectedIndex(); if (i >= 0) { bb::diceNew (proc.song.boxes[(size_t) i]); edited(); } };
+    diceBack.setTooltip ("Back to the previous dice result");
+    diceBack.onClick = [this] { const int i = proc.selectedIndex(); if (i >= 0 && bb::diceBack (proc.song.boxes[(size_t) i])) edited(); };
+    diceFwd.setTooltip ("Forward again");
+    diceFwd.onClick = [this] { const int i = proc.selectedIndex(); if (i >= 0 && bb::diceForward (proc.song.boxes[(size_t) i])) edited(); };
+    diceLbl.setFont (wfont (11.0f));
+    diceLbl.setColour (juce::Label::textColourId, grey);
+    diceLbl.setJustificationType (juce::Justification::centred);
+    resetBoxBtn.setTooltip ("This box's settings back to default (the pattern history stays)");
+    resetBoxBtn.onClick = [this]
+    {
+        const int i = proc.selectedIndex();
+        if (i < 0) return;
+        auto& b = proc.song.boxes[(size_t) i];
+        b.s.clear(); b.muted.clear(); b.locked.clear();
+        edited (true);
+    };
+    shapeBtn.setTooltip ("Drop in a breakdown you like (a WAV of just the breakdown): its shape is learned and used on this box");
+    shapeBtn.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Choose a reference breakdown", juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        {
+            if (! fc.getResult().existsAsFile()) return;
+            juce::String err;
+            if (! proc.learnShapeFromFile (fc.getResult(), err)) setStatus (err, true);
+            else edited (true);
+        });
+    };
+    for (juce::Component* c : { (juce::Component*) &title, (juce::Component*) &info, (juce::Component*) &typeBox, (juce::Component*) &diceBack, (juce::Component*) &diceBtn,
+                                (juce::Component*) &diceFwd, (juce::Component*) &diceLbl, (juce::Component*) &resetBoxBtn })
+        addAndMakeVisible (c);
+    addChildComponent (shapeBtn);
+
+    addAndMakeVisible (lanes);
+    addChildComponent (laneMgr);
+
+    previewBtn.setTooltip ("Play the selected box with the built-in sounds (or your samples)");
+    previewBtn.onClick = [this] { proc.setBoxPreview (! proc.isBoxPreviewing()); refreshButtons(); };
+    loopBtn.setTooltip ("Keep looping the box. Changes swap in as you make them");
+    loopBtn.onClick = [this] { proc.setLooping (! proc.isLooping()); refreshButtons(); };
+    underBtn.setTooltip ("Play your learned track underneath the preview, at this box's place in the song");
+    underBtn.onClick = [this] { proc.setTrackUnder (! proc.isTrackUnder()); refreshButtons(); };
+    syncBtn.setTooltip ("When Ableton plays, the whole song's MIDI plays in time with your arrangement");
+    syncBtn.onClick = [this] { proc.setSync (! proc.isSync()); refreshButtons(); };
+    lanesBtn.setTooltip ("Add, remove, rename and reorder the drop lanes");
+    lanesBtn.onClick = [this] { showLaneManager (! laneMgr.isVisible()); };
+    dragAll.setTooltip ("Every lane in one MIDI file: one track per lane. On a breakdown: this breakdown. On a drop: the whole song (drops only)");
+    dragBreaks.setTooltip ("Every breakdown in the song in one MIDI file, one track per lane, from bar 1");
+    for (juce::Component* c : { (juce::Component*) &previewBtn, (juce::Component*) &loopBtn, (juce::Component*) &underBtn, (juce::Component*) &syncBtn,
+                                (juce::Component*) &lanesBtn, (juce::Component*) &dragAll, (juce::Component*) &dragBreaks })
+        addAndMakeVisible (c);
+    status.setFont (wfont (12.0f));
+    status.setColour (juce::Label::textColourId, grey);
+    addAndMakeVisible (status);
+
+    setSize (W, H);   // last: resized() needs every component
+    proc.addChangeListener (this);
+    changeListenerCallback (nullptr);
+    startTimerHz (30);
+}
+
+BbEditor::~BbEditor()
+{
+    stopTimer();
+    proc.removeChangeListener (this);
+    setLookAndFeel (nullptr);
+}
+
+void BbEditor::paint (juce::Graphics& g)
+{
+    juce::ColourGradient bgGr (juce::Colour (0xff131317), 0.0f, 0.0f, bg, 0.0f, (float) H, false);
+    g.setGradientFill (bgGr);
+    g.fillAll();
+    juce::ColourGradient hg (juce::Colour (0xff1c1c22), 0.0f, 0.0f, juce::Colour (0xff0d0d10), 0.0f, 56.0f, false);
+    g.setGradientFill (hg);
+    g.fillRect (juce::Rectangle<int> (0, 0, W, 56));
+    g.setColour (red.withAlpha (0.35f));
+    g.fillRect (juce::Rectangle<int> (0, 54, W, 3));
+    g.setColour (red);
+    g.fillRect (juce::Rectangle<int> (0, 55, W, 1));
+    g.setFont (wfont (13.0f, true));
+    g.drawText ("WOLLER", juce::Rectangle<int> (16, 8, 100, 16), juce::Justification::centredLeft);
+    g.setFont (wfont (26.0f, true));
+    g.setColour (red.withAlpha (0.25f));
+    g.drawText ("BREAKDOWN BUILDER", juce::Rectangle<int> (15, 23, 360, 30), juce::Justification::centredLeft);
+    g.setColour (text);
+    g.drawText ("BREAKDOWN BUILDER", juce::Rectangle<int> (14, 22, 360, 30), juce::Justification::centredLeft);
+    g.setFont (wfont (13.0f, true));
+    g.setColour (grey);
+    g.drawText ("v" + BbProcessor::version(), juce::Rectangle<int> (306, 31, 80, 18), juce::Justification::centredLeft);
+    // tempo
+    const double bpm = proc.song.mode == bb::Mode::None ? proc.getHostBpm() : proc.song.bpm;
+    g.setFont (wfont (20.0f, true));
+    g.setColour (text);
+    g.drawText (juce::String (bpm, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM", juce::Rectangle<int> (W - 330, 8, 314, 24), juce::Justification::centredRight);
+    g.setFont (wfont (11.0f));
+    g.setColour (grey);
+    g.drawText (proc.bpmSource(), juce::Rectangle<int> (W - 430, 34, 414, 14), juce::Justification::centredRight);
+    // track name / mode in the middle
+    g.setFont (wfont (12.0f, true));
+    g.setColour (red.brighter (0.2f));
+    juce::String mode;
+    switch (proc.song.mode)
+    {
+        case bb::Mode::Learn:   mode = "LEARNED: " + proc.getTrackName(); break;
+        case bb::Mode::File:    mode = "LEARNED: " + proc.getTrackName(); break;
+        case bb::Mode::Scratch: mode = "FROM SCRATCH"; break;
+        case bb::Mode::None:    mode = ""; break;
+    }
+    g.drawText (mode, juce::Rectangle<int> (420, 20, 360, 18), juce::Justification::centred);
+    shinyPanel (g, kLeft.toFloat(), 6.0f);
+    if (proc.song.scratch() || proc.song.mode == bb::Mode::None)
+    {
+        g.setFont (wfont (10.5f, true));
+        g.setColour (grey);
+    }
+    else
+    {
+        // legend for the learned timeline
+        g.setFont (wfont (11.0f));
+        g.setColour (grey);
+        g.drawText ("Red boxes = drops (kick sections, brighter = more energy). Dark boxes = breakdowns. Click a box to edit it, drag its edges to resize, right-click for split / merge / type.",
+                    kPalette.withTrimmedLeft (6), juce::Justification::centredLeft);
+    }
+}
+
+void BbEditor::resized()
+{
+    learnBtn.setBounds (14, 62, 190, 30);
+    fileBtn.setBounds (212, 62, 140, 30);
+    scratchBtn.setBounds (370, 62, 210, 30);
+    templateBox.setBounds (586, 64, 180, 26);
+    startBarLbl.setBounds (W - 330, 62, 170, 30);
+    startBar.setBounds (W - 156, 63, 142, 28);
+    timeline.setBounds (kTimeline);
+    const int pw = (kPalette.getWidth() - 7 * 6) / 8;
+    for (int i = 0; i < (int) parts.size(); ++i) parts[(size_t) i]->setBounds (kPalette.getX() + i * (pw + 6), kPalette.getY(), pw, kPalette.getHeight());
+    lanes.setBounds (kLanes);
+    laneMgr.setBounds (kLanes);
+    layoutPanel();
+    int x = 14;
+    const int y = 770, h = 40;
+    previewBtn.setBounds (x, y, 150, h); x += 156;
+    loopBtn.setBounds (x, y, 80, h); x += 86;
+    underBtn.setBounds (x, y, 136, h); x += 142;
+    syncBtn.setBounds (x, y, 186, h); x += 206;
+    dragAll.setBounds (x, y, 190, h); x += 196;
+    dragBreaks.setBounds (x, y, 190, h); x += 196;
+    lanesBtn.setBounds (W - 14 - 110, y, 110, h);
+    status.setBounds (14, 816, W - 28, 36);
+}
+
+void BbEditor::layoutPanel()
+{
+    const int x0 = kLeft.getX() + 12;
+    title.setBounds (x0, kLeft.getY() + 6, kLeft.getWidth() - 24, 22);
+    info.setBounds (x0, kLeft.getY() + 28, kLeft.getWidth() - 24, proc.song.boxes.empty() ? 60 : 34);
+    const int ry = kLeft.getY() + 66;
+    typeBox.setBounds (x0, ry, 150, 28);
+    diceBack.setBounds (x0 + 158, ry, 28, 28);
+    diceBtn.setBounds (x0 + 190, ry, 70, 28);
+    diceFwd.setBounds (x0 + 264, ry, 28, 28);
+    diceLbl.setBounds (x0 + 292, ry, 44, 28);
+    resetBoxBtn.setBounds (x0 + 338, ry, 82, 28);
+    // knobs in a row, then two columns of choices
+    int kx = x0, ky = ry + 38;
+    int nKnobs = 0;
+    for (auto& c : ctls) nKnobs += c.knob != nullptr;
+    const int kw = nKnobs >= 6 ? 70 : 82;
+    int cy = ky;
+    bool anyKnob = false;
+    for (auto& c : ctls)
+        if (c.knob != nullptr)
+        {
+            const int w = c.big ? 108 : kw;
+            c.label->setBounds (kx, ky, w, 14);
+            c.knob->setBounds (kx + (c.big ? 4 : 2), ky + 14, w - (c.big ? 8 : 4), c.big ? 96 : 70);
+            kx += w + 2;
+            anyKnob = true;
+        }
+    if (anyKnob) cy = ky + 96 + 16;
+    int col = 0;
+    const int cw = 204;
+    for (auto& c : ctls)
+        if (c.box != nullptr)
+        {
+            const int x = x0 + col * (cw + 12);
+            c.label->setBounds (x, cy, cw, 14);
+            c.box->setBounds (x, cy + 14, cw, 26);
+            if (++col == 2) { col = 0; cy += 44; }
+        }
+    if (shapeBtn.isVisible())
+    {
+        const int x = x0 + col * (cw + 12);
+        shapeBtn.setBounds (x, cy + 12, cw, 28);
+    }
+    for (int i = 0; i < (int) emptyBtns.size(); ++i)
+        emptyBtns[(size_t) i]->setBounds (x0 + (i % 2) * 212, ry + 10 + (i / 2) * 40, 204, 32);
+}
+
+void BbEditor::select (int uid)
+{
+    proc.selectedUid = uid;
+    proc.songChanged();
+}
+
+void BbEditor::edited (bool rebuild)
+{
+    if (rebuild) builtFor = -1;
+    proc.songChanged();
+}
+
+void BbEditor::setStatus (const juce::String& s, bool error)
+{
+    status.setText (s, juce::dontSendNotification);
+    status.setColour (juce::Label::textColourId, error ? red : grey);
+}
+
+void BbEditor::showLaneManager (bool show)
+{
+    if (show) laneMgr.rebuild();
+    laneMgr.setVisible (show);
+    lanesBtn.setToggleState (show, juce::dontSendNotification);
+}
+
+void BbEditor::buildPanel()
+{
+    const int idx = proc.selectedIndex();
+    const int uid = idx >= 0 ? proc.song.boxes[(size_t) idx].uid : -1;
+    const auto type = idx >= 0 ? proc.song.boxes[(size_t) idx].type : bb::BoxType::Empty;
+    if (uid == builtFor && type == builtType) return;
+    builtFor = uid;
+    builtType = type;
+    for (auto& c : ctls) { removeChildComponent (c.label.get()); if (c.box) removeChildComponent (c.box.get()); if (c.knob) removeChildComponent (c.knob.get()); }
+    ctls.clear();
+    for (auto& b : emptyBtns) removeChildComponent (b.get());
+    emptyBtns.clear();
+    shapeBtn.setVisible (type == bb::BoxType::Full);
+    const bool box = idx >= 0 && type != bb::BoxType::Empty;
+    for (juce::Component* c : { (juce::Component*) &typeBox, (juce::Component*) &diceBack, (juce::Component*) &diceBtn, (juce::Component*) &diceFwd, (juce::Component*) &diceLbl, (juce::Component*) &resetBoxBtn })
+        c->setVisible (box);
+    if (idx >= 0 && type == bb::BoxType::Empty)
+    {
+        for (auto t : { bb::BoxType::Drop, bb::BoxType::SmallMini, bb::BoxType::Mini, bb::BoxType::Filler, bb::BoxType::Full, bb::BoxType::IntroHalf, bb::BoxType::IntroFull, bb::BoxType::Outro })
+        {
+            auto b = std::make_unique<juce::TextButton> ("MAKE IT: " + juce::String (bb::typeName (t)).toUpperCase());
+            b->onClick = [this, t] { const int i = proc.selectedIndex(); if (i >= 0) { bb::fillEmpty (proc.song, i, t); edited (true); } };
+            addAndMakeVisible (*b);
+            emptyBtns.push_back (std::move (b));
+        }
+    }
+    if (box)
+    {
+        for (auto& pd : bb::paramsFor (type))
+        {
+            Ctl c;
+            c.key = pd.key;
+            c.label = std::make_unique<juce::Label>();
+            c.label->setText (pd.label, juce::dontSendNotification);
+            c.label->setFont (wfont (pd.key == "extreme" ? 12.0f : 10.5f, true));
+            c.label->setColour (juce::Label::textColourId, pd.key == "extreme" ? red : grey);
+            c.label->setJustificationType (pd.type == bb::ParamType::Knob ? juce::Justification::centred : juce::Justification::centredLeft);
+            addAndMakeVisible (*c.label);
+            const std::string key = pd.key;
+            if (pd.type == bb::ParamType::Choice)
+            {
+                c.box = std::make_unique<juce::ComboBox>();
+                if (key == "shape")
+                {
+                    for (size_t i = 0; i < proc.song.shapes.size(); ++i) c.box->addItem (juce::String (proc.song.shapes[i].name) + " (" + juce::String ((int) proc.song.shapes[i].bars.size()) + " bars)", (int) i + 1);
+                    if (proc.song.shapes.empty()) { c.box->addItem ("learn a shape first", 1); c.box->setSelectedId (1, juce::dontSendNotification); c.box->setEnabled (false); }
+                }
+                else for (size_t i = 0; i < pd.choices.size(); ++i) c.box->addItem (pd.choices[i], (int) i + 1);
+                auto* bx = c.box.get();
+                c.box->onChange = [this, bx, key]
+                {
+                    if (updating) return;
+                    const int i = proc.selectedIndex();
+                    if (i < 0) return;
+                    proc.song.boxes[(size_t) i].set (key, bx->getSelectedId() - 1);
+                    if (key == "shape") proc.song.boxes[(size_t) i].set ("mode", 3);
+                    edited();
+                };
+                addAndMakeVisible (*c.box);
+            }
+            else
+            {
+                c.big = key == "extreme";
+                c.knob = std::make_unique<juce::Slider> (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
+                c.knob->setRange (pd.minV, pd.maxV, 1.0);
+                c.knob->setTextValueSuffix (pd.suffix);
+                c.knob->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+                c.knob->setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+                c.knob->setColour (juce::Slider::textBoxTextColourId, text);
+                c.knob->setColour (juce::Slider::textBoxHighlightColourId, redDim);
+                c.knob->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 16);
+                c.knob->setDoubleClickReturnValue (true, pd.def);
+                c.knob->setTooltip (key == "extreme" ? "0 = a simple breakdown, 100 = Restricted-style fake drops, thin kicks, long rolls, silent bars" : "Double-click to reset");
+                auto* kn = c.knob.get();
+                c.knob->onValueChange = [this, kn, key]
+                {
+                    if (updating) return;
+                    const int i = proc.selectedIndex();
+                    if (i < 0) return;
+                    proc.song.boxes[(size_t) i].set (key, kn->getValue());
+                    if (key == "energy") proc.song.boxes[(size_t) i].set ("energyAuto", 1);
+                    edited();
+                };
+                addAndMakeVisible (*c.knob);
+            }
+            ctls.push_back (std::move (c));
+        }
+    }
+    layoutPanel();
+}
+
+void BbEditor::refreshPanelValues()
+{
+    const int idx = proc.selectedIndex();
+    updating = true;
+    if (idx < 0)
+    {
+        title.setText (proc.song.boxes.empty() ? "GET STARTED" : "", juce::dontSendNotification);
+        info.setText (proc.song.boxes.empty() ? "1. Drop a bounce of your track on the timeline, or\n2. Put this on your Main, press LEARN and play the track, or\n3. START FROM SCRATCH, or drag a part onto the timeline."
+                                              : "Click a box on the timeline", juce::dontSendNotification);
+        updating = false;
+        return;
+    }
+    const auto& b = proc.song.boxes[(size_t) idx];
+    const int a = proc.song.songStartBar + b.start, z = proc.song.songStartBar + b.end() - 1;
+    title.setText (juce::String (bb::typeName (b.type)).toUpperCase() + "   bars " + juce::String (a) + "-" + juce::String (z) + "  (" + juce::String (b.len) + (b.len == 1 ? " bar)" : " bars)"),
+                   juce::dontSendNotification);
+    juce::String inf;
+    if (b.type == bb::BoxType::Empty) inf = "An empty space. Pick what it should be below, or drag a part onto it.";
+    else if (b.type == bb::BoxType::Full)
+    {
+        const auto mode = bb::fullMode (proc.song, idx);
+        const auto lay = bb::fullLayout (proc.song, idx, proc.genOptions());
+        inf = (mode == "follow" ? juce::String ("Following your kicks: it builds around your own fake drops.") : mode == "shape" ? juce::String ("Using a learned shape.")
+                                                                                                                                 : juce::String ("Writing fake drops: Extreme sets how wild."))
+              + "\nPlan: " + juce::String (lay);
+    }
+    else if (bb::isDropType (b.type))
+    {
+        if (b.type == bb::BoxType::Outro && ! proc.song.scratch()) inf = "Your track already has its outro, so nothing is written here.";
+        else
+        {
+            const double e = bb::boxEnergy (proc.song, idx);
+            inf = "Energy " + juce::String ((int) std::lround (e * 100)) + "%" + (b.geti ("energyAuto") == 0 ? " (auto: builds to the main drop)" : " (manual)")
+                  + (b.start == bb::mainDropStart (proc.song) ? "  -  MAIN DROP" : "") + "\nPart of the whole-song clips. Changes here update the whole song.";
+        }
+    }
+    else inf = "Breakdowns drag in separately, at bar " + juce::String (a) + ". Small minis are 1-3 bars, minis 4-6, fillers 7-12, full 13+.";
+    info.setText (inf, juce::dontSendNotification);
+    typeBox.setSelectedId ((int) b.type + 1, juce::dontSendNotification);
+    diceLbl.setText (juce::String (b.histPos + 1) + "/" + juce::String ((int) b.hist.size()), juce::dontSendNotification);
+    diceBack.setEnabled (b.histPos > 0);
+    diceFwd.setEnabled (b.histPos + 1 < (int) b.hist.size());
+    for (auto& c : ctls)
+    {
+        if (c.box != nullptr && c.box->isEnabled()) c.box->setSelectedId (b.geti (c.key) + 1, juce::dontSendNotification);
+        if (c.knob != nullptr) c.knob->setValue (b.get (c.key), juce::dontSendNotification);
+        if (c.key == "energy" && c.knob != nullptr && b.geti ("energyAuto") == 0)
+            c.knob->setValue (std::round (bb::boxEnergy (proc.song, idx) * 100.0), juce::dontSendNotification);
+    }
+    updating = false;
+}
+
+void BbEditor::refreshButtons()
+{
+    updating = true;
+    const bool learning = proc.isLiveLearning();
+    learnBtn.setToggleState (learning, juce::dontSendNotification);
+    if (learning)
+    {
+        const int s = (int) proc.learnedSeconds();
+        learnBtn.setButtonText (s > 0 ? "STOP LEARNING (" + juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2) + ")" : "WAITING FOR PLAY...");
+    }
+    else learnBtn.setButtonText (proc.isAnalysing() ? "LEARNING..." : "LEARN");
+    if (scratchConfirmUntil > 0.0 && juce::Time::getMillisecondCounterHiRes() > scratchConfirmUntil)
+    {
+        scratchConfirmUntil = 0.0;
+        scratchBtn.setButtonText ("START FROM SCRATCH");
+    }
+    previewBtn.setToggleState (proc.isBoxPreviewing(), juce::dontSendNotification);
+    previewBtn.setButtonText (proc.isBoxPreviewing() ? "STOP" : "PREVIEW BOX");
+    loopBtn.setToggleState (proc.isLooping(), juce::dontSendNotification);
+    underBtn.setToggleState (proc.isTrackUnder(), juce::dontSendNotification);
+    underBtn.setEnabled (proc.hasTrackAudio());
+    syncBtn.setToggleState (proc.isSync(), juce::dontSendNotification);
+    const int idx = proc.selectedIndex();
+    dragAll.active = idx >= 0 && proc.song.boxes[(size_t) idx].type != bb::BoxType::Empty;
+    dragAll.text = idx >= 0 && bb::isDropType (proc.song.boxes[(size_t) idx].type) ? "DRAG ALL LANES (SONG)" : "DRAG ALL LANES (BOX)";
+    bool anyBreak = false;
+    for (auto& b : proc.song.boxes) anyBreak = anyBreak || bb::isBreak (b.type);
+    dragBreaks.active = anyBreak;
+    dragAll.repaint();
+    dragBreaks.repaint();
+    startBar.setValue (proc.song.songStartBar, juce::dontSendNotification);
+    const bool showStart = proc.song.mode != bb::Mode::None;
+    startBar.setVisible (showStart);
+    startBarLbl.setVisible (showStart);
+    for (auto& p : parts) p->setVisible (proc.song.scratch() || proc.song.mode == bb::Mode::None);
+    updating = false;
+}
+
+void BbEditor::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    refreshButtons();
+    buildPanel();
+    refreshPanelValues();
+    lanes.rebuild();
+    if (laneMgr.isVisible() && laneMgr.getNumChildComponents() > 0) {}
+    timeline.repaint();
+    if (proc.getStatus().isNotEmpty()) setStatus (proc.getStatus(), proc.getStatus().startsWith ("Couldn't") || proc.getStatus().startsWith ("Not enough"));
+    repaint (0, 0, W, 60);
+    repaint (kPalette);
+}
+
+void BbEditor::timerCallback()
+{
+    if (proc.isLiveLearning() || proc.isAnalysing() || previewBtn.getToggleState() != proc.isBoxPreviewing()) refreshButtons();
+    if (proc.isBoxPreviewing() || proc.isSync())
+    {
+        timeline.repaint();
+        lanes.repaint();
+    }
+}
