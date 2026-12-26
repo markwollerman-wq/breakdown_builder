@@ -97,6 +97,8 @@ private:
     void finishAnalysis();
     bb::SampleRef soundFor (const juce::String& key, bb::Role role, double lenBeats) const;
     juce::File writeMidi (const juce::String& name, const std::vector<std::pair<juce::String, std::vector<bb::Note>>>& tracks, double lengthBeats, bool multi);
+    // the same tracks in the same order for every multi-track file: drop lanes first, then the breakdown-only lanes
+    std::vector<std::pair<juce::String, std::vector<bb::Note>>> unifiedTracks (const std::vector<bb::Note>& dropNotes, const std::vector<bb::Note>& breakNotes) const;
     juce::File midiDir() const;
 
     struct Ev { double beat; int key; float gain; double rate; int group; bool chokes; bb::SampleRef smp; };

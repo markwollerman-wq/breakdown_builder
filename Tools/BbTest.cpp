@@ -66,6 +66,20 @@ static float peak (const juce::AudioBuffer<float>& b)
     return pk;
 }
 
+static juce::StringArray trackNames (const juce::MidiFile& mf)
+{
+    juce::StringArray n;
+    for (int t = 1; t < mf.getNumTracks(); ++t)
+    {
+        juce::String name;
+        for (int i = 0; i < mf.getTrack (t)->getNumEvents(); ++i)
+            if (mf.getTrack (t)->getEventPointer (i)->message.isTrackNameEvent() || mf.getTrack (t)->getEventPointer (i)->message.isTextMetaEvent())
+            { name = mf.getTrack (t)->getEventPointer (i)->message.getTextFromTextMetaEvent(); break; }
+        n.add (name);
+    }
+    return n;
+}
+
 static juce::String timelineString (const bb::Song& s)
 {
     juce::String t;
@@ -94,8 +108,8 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.1.0", "version " + BbProcessor::version());
-    check (BbProcessor::version() == "1.1.0" && p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
+    check (BbProcessor::version() == "1.1.2", "version " + BbProcessor::version());
+    check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
     waitAnalysis (p);
@@ -115,14 +129,30 @@ int main (int argc, char** argv)
         for (auto& n : notes) snare += n.lane == bb::BK_Snare;
         auto f = p.laneMidiForDrag (bb::BK_Snare);
         auto mf = readMidi (f);
-        check (mf != nullptr && mf->getNumTracks() == 1 && countNoteOns (*mf->getTrack (0)) == snare && snare > 0,
+        double firstSnare = 0;
+        check (mf != nullptr && mf->getNumTracks() == 1 && countNoteOns (*mf->getTrack (0), &firstSnare) == snare && snare > 0,
                "breakdown snare lane: " + juce::String (snare) + " notes in " + f.getFileName());
-        check (p.getStatus().contains ("bar 25"), "tells you where to drop it: " + p.getStatus());
+        double firstGen = 1e9;
+        for (auto& n : notes) if (n.lane == bb::BK_Snare) firstGen = juce::jmin (firstGen, n.beat);
+        check (std::abs (firstSnare - firstGen * 960.0) < 2, "a breakdown clip covers just the breakdown (it fills the gap in the drop clips)");
+        check (p.getStatus().contains ("at bar 25") && p.getStatus().contains ("same track"), "tells you where: " + p.getStatus());
         auto fa = p.allLanesMidiForDrag();
         auto ma = readMidi (fa);
-        std::set<int> used;
-        for (auto& n : notes) used.insert (n.lane);
-        check (ma != nullptr && ma->getNumTracks() == 1 + (int) used.size(), "all lanes of this breakdown: " + juce::String (ma ? ma->getNumTracks() - 1 : 0) + " tracks");
+        const auto breakNames = ma ? trackNames (*ma) : juce::StringArray();
+        int expected = 0;
+        for (auto& l : p.song.dropLanes) expected += l.enabled;
+        expected += 4;   // kick thin, riser, reverse crash, downlifter: breakdown-only sounds
+        check (ma != nullptr && breakNames.size() == expected, "all lanes of this breakdown: " + juce::String (breakNames.size()) + " tracks (" + breakNames.joinIntoString (", ") + ")");
+        // the breakdown's kick and snare are on the Kick and Snare tracks
+        int kickNotes = 0, snareNotes = 0, genKick = 0;
+        for (auto& n : notes) genKick += n.lane == bb::BK_Kick;
+        for (int t = 1; ma && t < ma->getNumTracks(); ++t)
+        {
+            const auto nm = breakNames[t - 1];
+            if (nm == "Kick") kickNotes = countNoteOns (*ma->getTrack (t));
+            if (nm == "Snare") snareNotes = countNoteOns (*ma->getTrack (t));
+        }
+        check (kickNotes == genKick && snareNotes == snare, "breakdown kick on the Kick track, snare on the Snare track");
         // a drop: whole-song clip, drops only
         const int drop = p.song.boxAtBar (100);
         p.selectedUid = p.song.boxes[(size_t) drop].uid;
@@ -149,7 +179,7 @@ int main (int argc, char** argv)
         check (! inBreak, "no notes inside breakdowns in the whole-song clip");
         auto fs = p.allLanesMidiForDrag();
         auto ms = readMidi (fs);
-        check (ms != nullptr && ms->getNumTracks() >= 10, "all drop lanes, whole song: " + juce::String (ms ? ms->getNumTracks() - 1 : 0) + " tracks");
+        check (ms != nullptr && trackNames (*ms) == breakNames, "whole-song drops: the same " + juce::String (ms ? ms->getNumTracks() - 1 : 0) + " tracks in the same order as a breakdown");
         bool kickOnlyInMixCheck = true, kickFound = false, mixNotes = false;
         for (int t = 1; ms && t < ms->getNumTracks(); ++t)
         {
@@ -169,7 +199,7 @@ int main (int argc, char** argv)
         check (mixNotes, "the mix check (bars 149-156) is in the whole-song clips");
         auto fb = p.allBreaksMidiForDrag();
         auto mb = readMidi (fb);
-        check (mb != nullptr && mb->getNumTracks() >= 5, "all breakdowns in one file: " + juce::String (mb ? mb->getNumTracks() - 1 : 0) + " tracks");
+        check (mb != nullptr && trackNames (*mb) == breakNames, "all breakdowns: the same tracks in the same order too");
         short tpq = mb ? mb->getTimeFormat() : 0;
         check (tpq == 960, "960 ticks per beat");
     }

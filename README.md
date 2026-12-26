@@ -1,4 +1,4 @@
-# Breakdown Builder (WOLLER): v1.1.0
+# Breakdown Builder (WOLLER): v1.1.2
 
 Breakdown Builder learns your track (or lets you build an arrangement from scratch), finds the drops and the breakdowns, and writes the drums for them as MIDI you drag into Ableton: builds, rolls, fake drops, fills and a full percussion arrangement for the drops.
 
@@ -74,9 +74,10 @@ An **8-bar MIX CHECK** box sits after the outro (on a learned track it's past th
 ## Into Ableton
 
 - **Drop boxes:** each lane's red arrow drags out **one clip for the whole song, drops only**, with gaps where the breakdowns are. **Drop it at the bar the plugin shows** (song bar 1; normally Ableton bar 1).
-- **Breakdown boxes:** each lane drags out just that breakdown. Drop it at the bar shown (the box's first bar).
-- **DRAG ALL LANES:** every lane in one multi-track MIDI file. It's the whole song on a drop box, or this breakdown on a breakdown box. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
-- **DRAG ALL BREAKS:** every breakdown in the song in one file, one track per lane, from bar 1.
+- **Breakdown boxes:** each lane drags out just that breakdown, as its own clip covering only the breakdown's bars. Drop it at the breakdown's first bar (shown in the plugin) **onto the same track as that sound's drop clip**: the drop clips leave a gap there, so it fills the gap and nothing is overwritten.
+- **DRAG ALL LANES:** every lane in one multi-track MIDI file. It's the whole song (drops only, from bar 1) on a drop box, or this breakdown (at its bar) on a breakdown box.
+- **Every multi-track file has the same tracks in the same order**, blank where a box has nothing: every enabled drop lane in the lane manager's order (the kick always, with Kick Thin right after it), then the breakdown-only sounds (Riser, Reverse Crash, Downlifter). So the breakdown's kick lands on the Kick track, its snare on the Snare track, and so on. A breakdown note on a drop lane's track uses that lane's MIDI note. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
+- **DRAG ALL BREAKS:** every breakdown in the song in one file, from bar 1, with the same track layout. It covers the whole song, so put it on its own set of tracks (or drag breakdowns one by one onto the drop tracks).
 - **Song bar 1 = Ableton bar** (top right): if your track doesn't start at bar 1 in your arrangement, set it here. Learning live sets it for you.
 - MIDI notes default to **C3 (60)**, which plays a Simpler at the sample's own pitch. Toms and rolls with *Roll Rise* move up and down from there. Change a drop lane's note in the lane manager.
 - MIDI files are saved in `~/Music/WOLLER/Breakdown Builder/MIDI/<track>` and never overwrite each other.
@@ -107,7 +108,7 @@ Your Ableton set remembers everything: the timeline, every box's settings and di
    xattr -cr ~/Library/Audio/Plug-Ins/VST3/"Breakdown Builder.vst3"
    lipo -archs ~/Library/Audio/Plug-Ins/VST3/"Breakdown Builder.vst3/Contents/MacOS/Breakdown Builder"
    ```
-3. Quit Ableton (Cmd+Q) and reopen it. In **Settings → Plug-Ins**, hold **Option** and click **Rescan**. It appears under **Plug-Ins → WOLLER → Breakdown Builder**, with **v1.1.0** in its top-left corner.
+3. Quit Ableton (Cmd+Q) and reopen it. In **Settings → Plug-Ins**, hold **Option** and click **Rescan**. It appears under **Plug-Ins → WOLLER → Breakdown Builder**, with **v1.1.2** in its top-left corner.
 
 **If Ableton won't load it,** check Ableton's log before changing anything:
 ```
@@ -130,6 +131,8 @@ Plugin tests: add `-DBB_BUILD_TESTS=ON`, then run `BbTest out full_track.wav [8b
 
 ## Versions
 
+- **v1.1.2:** Every multi-track file (whole-song drops, one breakdown, all breakdowns) has the same tracks in the same order, blank where a box has nothing, so kick matches kick and snare matches snare. Breakdown clips cover only the breakdown again, so they drop onto the same tracks as the drop clips without overwriting them (this replaces the v1.1.1 change).
+- **v1.1.1:** Breakdown clips line up like the drop clips: they start at song bar 1 with the breakdown in its place, so every drag goes in at bar 1.
 - **v1.1.0:** The 8-bar Mix Check after the outro (every drop lane at once, standard grooves at Variation 0). STD switch per drop lane, plus Standard / Generated in every drop. Standard closed hat switch (16ths or off-beat 8ths). The Delete key removes the selected box.
 - **v1.0.0:** First release. Learning from a file or live, start from scratch with templates and a parts palette, timeline editing, every breakdown type with Extreme, follow-your-kicks and learned shapes, dice with history, lane lock and mute, the drop arrangement with energy building to the main drop, the lane manager, whole-song and per-breakdown MIDI drags, built-in sounds or your samples, and preview with your track underneath or in time with Ableton.
 

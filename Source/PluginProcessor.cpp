@@ -617,7 +617,7 @@ juce::File BbProcessor::writeMidi (const juce::String& name, const std::vector<s
         header (t0, name);
         t0.addEvent (juce::MidiMessage::endOfTrack(), endTick);
         mf.addTrack (t0);
-        for (auto& tr : tracks)
+        for (auto& tr : tracks)   // empty tracks are kept too, so every file has the same layout
         {
             juce::MidiMessageSequence seq;
             seq.addEvent (juce::MidiMessage::textMetaEvent (3, tr.first), 0.0);
@@ -662,6 +662,7 @@ juce::File BbProcessor::laneMidiForDrag (int lane)
     else if (bb::isBreak (b.type))
     {
         if (lane < 0 || lane >= bb::kNumBreakLanes) return {};
+        // a breakdown clip covers only the breakdown, so it drops into the gap the drop clips leave, on the same tracks
         for (auto& n : bb::generateBox (song, idx, opt)) if (n.lane == lane) notes.push_back (n);
         laneName = bb::breakLaneName (lane);
         name = juce::String (bb::typeName (b.type)) + " bar" + juce::String (b.start + 1) + " " + laneName;
@@ -672,7 +673,7 @@ juce::File BbProcessor::laneMidiForDrag (int lane)
     auto f = writeMidi (name, { { laneName, notes } }, length, false);
     if (f.existsAsFile())
         status = bb::isDropType (b.type) ? "Drop " + laneName + " at bar " + juce::String (song.songStartBar) + " - it covers the whole song"
-                                         : "Drop " + laneName + " at bar " + juce::String (song.songStartBar + b.start);
+                                         : "Drop " + laneName + " at bar " + juce::String (song.songStartBar + b.start) + ", on the same track as the drop " + laneName;
     sendChangeMessage();
     return f;
 }
@@ -686,28 +687,17 @@ juce::File BbProcessor::allLanesMidiForDrag()
     std::vector<std::pair<juce::String, std::vector<bb::Note>>> tracks;
     if (bb::isDropType (b.type))
     {
-        const auto all = bb::wholeSongDrops (song, opt);
-        for (size_t l = 0; l < song.dropLanes.size(); ++l)
-        {
-            std::vector<bb::Note> v;
-            for (auto& n : all) if (n.lane == (int) l) v.push_back (n);
-            if (! v.empty()) tracks.push_back ({ juce::String (song.dropLanes[l].name), v });
-        }
+        tracks = unifiedTracks (bb::wholeSongDrops (song, opt), {});
         auto f = writeMidi ("WholeSong AllLanes", tracks, song.bars * 4.0, true);
-        status = "All drop lanes, whole song: drop at bar " + juce::String (song.songStartBar);
+        status = "All lanes, whole song (" + juce::String ((int) tracks.size()) + " tracks, same order as every breakdown): drop at bar " + juce::String (song.songStartBar);
         sendChangeMessage();
         return f;
     }
-    const auto notes = bb::generateBox (song, idx, opt);
-    for (int l = 0; l < bb::kNumBreakLanes; ++l)
-    {
-        std::vector<bb::Note> v;
-        for (auto& n : notes) if (n.lane == l) v.push_back (n);
-        if (! v.empty()) tracks.push_back ({ juce::String (bb::breakLaneName (l)), v });
-    }
+    tracks = unifiedTracks ({}, bb::generateBox (song, idx, opt));
     auto f = writeMidi (juce::String (bb::typeName (b.type)) + " bar" + juce::String (b.start + 1) + " AllLanes", tracks,
                         b.len * 4.0 + (b.geti ("crashDrop") == 1 ? 1.0 : 0.0), true);
-    status = "All lanes of this breakdown: drop at bar " + juce::String (song.songStartBar + b.start);
+    status = "All lanes of this breakdown (" + juce::String ((int) tracks.size()) + " tracks, same order as the drops): drop at bar " + juce::String (song.songStartBar + b.start)
+             + " onto the same tracks";
     sendChangeMessage();
     return f;
 }
@@ -716,17 +706,57 @@ juce::File BbProcessor::allBreaksMidiForDrag()
 {
     const auto all = bb::wholeSongBreaks (song, genOptions());
     if (all.empty()) return {};
-    std::vector<std::pair<juce::String, std::vector<bb::Note>>> tracks;
-    for (int l = 0; l < bb::kNumBreakLanes; ++l)
-    {
-        std::vector<bb::Note> v;
-        for (auto& n : all) if (n.lane == l) v.push_back (n);
-        if (! v.empty()) tracks.push_back ({ juce::String (bb::breakLaneName (l)), v });
-    }
+    const auto tracks = unifiedTracks ({}, all);
     auto f = writeMidi ("AllBreakdowns", tracks, song.bars * 4.0 + 1.0, true);
-    status = "Every breakdown, one track per lane: drop at bar " + juce::String (song.songStartBar);
+    status = "Every breakdown (" + juce::String ((int) tracks.size()) + " tracks, same order as the drops): drop at bar " + juce::String (song.songStartBar)
+             + " on a separate set of tracks (it covers the whole song)";
     sendChangeMessage();
     return f;
+}
+
+std::vector<std::pair<juce::String, std::vector<bb::Note>>> BbProcessor::unifiedTracks (const std::vector<bb::Note>& dropNotes, const std::vector<bb::Note>& breakNotes) const
+{
+    // one track per enabled drop lane (the kick always), in the lane manager's order; Kick Thin right after the kick;
+    // then breakdown sounds with no drop lane (risers and so on). Kick matches kick, snare matches snare.
+    std::vector<std::pair<juce::String, std::vector<bb::Note>>> tracks;
+    std::map<int, int> breakToTrack;   // breakdown lane -> track
+    std::map<int, int> dropToTrack;    // drop lane index -> track
+    auto breakLaneForRole = [] (bb::Role r)
+    {
+        for (int l = 0; l < bb::kNumBreakLanes; ++l) if (bb::breakLaneRole (l) == r) return l;
+        return -1;
+    };
+    for (int i = 0; i < (int) song.dropLanes.size(); ++i)
+    {
+        const auto& dl = song.dropLanes[(size_t) i];
+        if (! dl.enabled) continue;
+        dropToTrack[i] = (int) tracks.size();
+        const int bl = breakLaneForRole (dl.role);
+        if (bl >= 0 && ! breakToTrack.count (bl)) breakToTrack[bl] = (int) tracks.size();
+        tracks.push_back ({ juce::String (dl.name), {} });
+        if (dl.role == bb::Role::Kick && ! breakToTrack.count (bb::BK_KickThin))
+        {
+            breakToTrack[bb::BK_KickThin] = (int) tracks.size();
+            tracks.push_back ({ juce::String (bb::breakLaneName (bb::BK_KickThin)), {} });
+        }
+    }
+    for (int l = 0; l < bb::kNumBreakLanes; ++l)
+        if (! breakToTrack.count (l))
+        {
+            breakToTrack[l] = (int) tracks.size();
+            tracks.push_back ({ juce::String (bb::breakLaneName (l)), {} });
+        }
+    for (auto& n : dropNotes)
+        if (dropToTrack.count (n.lane)) tracks[(size_t) dropToTrack[n.lane]].second.push_back (n);
+    for (auto n : breakNotes)
+    {
+        const int t = breakToTrack[n.lane];
+        // a breakdown note on a drop lane's track uses that lane's MIDI note (keeping tom and roll pitch moves)
+        for (auto& kv : dropToTrack)
+            if (kv.second == t) { n.note = juce::jlimit (0, 127, song.dropLanes[(size_t) kv.first].note + (n.note - bb::kBaseNote)); break; }
+        tracks[(size_t) t].second.push_back (n);
+    }
+    return tracks;
 }
 
 // ================================================================ lane samples

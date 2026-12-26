@@ -525,7 +525,7 @@ void LaneGrid::rebuild()
         }
         r.drag = std::make_unique<DragOut> ("", [this, lane] { return proc.laneMidiForDrag (lane); });
         r.drag->setTooltip (dropBox ? "Drag this lane into Ableton: one clip for the whole song (drops only), drop it at bar 1"
-                                    : "Drag this lane of this breakdown into Ableton, at the box's first bar");
+                                    : "Drag this lane of this breakdown into Ableton at the box's first bar, onto the same track as that sound's drop clip");
         for (juce::Component* c : { (juce::Component*) r.mute.get(), (juce::Component*) r.lock.get(), (juce::Component*) r.solo.get(), (juce::Component*) r.drag.get() })
             addAndMakeVisible (c);
     }
@@ -592,7 +592,7 @@ void LaneGrid::paint (juce::Graphics& g)
     }
     const auto& b = proc.song.boxes[(size_t) boxIndex];
     const juce::String head = dropBox ? "DROP LANES  -  each lane drags as ONE clip for the whole song (drops only), drop it at bar " + juce::String (proc.song.songStartBar)
-                                      : "BREAKDOWN LANES  -  drag a lane (or all lanes) into Ableton at bar " + juce::String (proc.song.songStartBar + b.start);
+                                      : "BREAKDOWN LANES  -  drag into Ableton at bar " + juce::String (proc.song.songStartBar + b.start) + ", onto the same tracks as the drops";
     g.drawText (head, juce::Rectangle<int> (10, 2, getWidth() - 20, headerH - 2), juce::Justification::centredLeft);
     const int nx = nameW + 8, nw = getWidth() - nx - 8;
     const double total = b.len * 4.0 + (bb::isBreak (b.type) ? 1.0 : 0.0);
@@ -945,7 +945,7 @@ BbEditor::BbEditor (BbProcessor& p)
     syncBtn.onClick = [this] { proc.setSync (! proc.isSync()); refreshButtons(); };
     lanesBtn.setTooltip ("Add, remove, rename and reorder the drop lanes");
     lanesBtn.onClick = [this] { showLaneManager (! laneMgr.isVisible()); };
-    dragAll.setTooltip ("Every lane in one MIDI file: one track per lane. On a breakdown: this breakdown. On a drop: the whole song (drops only)");
+    dragAll.setTooltip ("Every lane in one MIDI file, always the same tracks in the same order (blank where a box has nothing). On a breakdown: this breakdown, at its bar. On a drop: the whole song (drops only), at bar 1");
     dragBreaks.setTooltip ("Every breakdown in the song in one MIDI file, one track per lane, from bar 1");
     for (juce::Component* c : { (juce::Component*) &previewBtn, (juce::Component*) &loopBtn, (juce::Component*) &underBtn, (juce::Component*) &syncBtn,
                                 (juce::Component*) &lanesBtn, (juce::Component*) &dragAll, (juce::Component*) &dragBreaks })
@@ -1273,7 +1273,7 @@ void BbEditor::refreshPanelValues()
                   + (b.start == bb::mainDropStart (proc.song) ? "  -  MAIN DROP" : "") + "\nPart of the whole-song clips. Changes here update the whole song.";
         }
     }
-    else inf = "Breakdowns drag in separately, at bar " + juce::String (a) + ". Small minis are 1-3 bars, minis 4-6, fillers 7-12, full 13+.";
+    else inf = "Drag it in at bar " + juce::String (a) + " onto the same tracks as the drops: it fills the gap they leave. Small minis are 1-3 bars, minis 4-6, fillers 7-12, full 13+.";
     info.setText (inf, juce::dontSendNotification);
     typeBox.setSelectedId ((int) b.type + 1, juce::dontSendNotification);
     diceLbl.setText (juce::String (b.histPos + 1) + "/" + juce::String ((int) b.hist.size()), juce::dontSendNotification);
