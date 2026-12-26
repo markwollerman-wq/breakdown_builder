@@ -30,9 +30,9 @@ struct Rng
 inline uint32_t mix32 (uint32_t a, uint32_t b) { uint64_t z = ((uint64_t) a << 32) ^ b; Rng r (z); return (uint32_t) r.next(); }
 
 // ---------------------------------------------------------------- box types
-enum class BoxType { IntroHalf, IntroFull, Drop, SmallMini, Mini, Filler, Full, Outro, Empty };
+enum class BoxType { IntroHalf, IntroFull, Drop, SmallMini, Mini, Filler, Full, Outro, Empty, MixCheck };
 inline bool isBreak (BoxType t) { return t == BoxType::IntroHalf || t == BoxType::SmallMini || t == BoxType::Mini || t == BoxType::Filler || t == BoxType::Full; }
-inline bool isDropType (BoxType t) { return t == BoxType::IntroFull || t == BoxType::Drop || t == BoxType::Outro; }
+inline bool isDropType (BoxType t) { return t == BoxType::IntroFull || t == BoxType::Drop || t == BoxType::Outro || t == BoxType::MixCheck; }
 const char* typeName (BoxType);
 const char* typeId (BoxType);
 BoxType typeFromId (const std::string&);
@@ -97,6 +97,7 @@ struct Box
     std::vector<uint32_t> hist;        // dice history
     int histPos = 0;
     std::set<int> muted;               // lanes muted in this box
+    std::set<int> standard;            // drop lanes (by uid) playing their standard groove: the dice leaves them alone
     std::map<int, std::vector<Note>> locked;   // lanes locked: their notes are kept as they are
 
     double get (const std::string& key) const;
@@ -146,6 +147,8 @@ bool splitBox (Song&, int index, int atBar);
 bool mergeWithNext (Song&, int index);
 void setType (Song&, int index, BoxType);
 void applyTemplate (Song&, const std::string& name);
+int mixCheckIndex (const Song&);                        // -1 if there is none
+int addMixCheck (Song&, int len = 8);                   // after the outro (past the end of a learned track)
 const std::vector<std::string>& templateNames();
 
 // dice

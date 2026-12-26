@@ -94,14 +94,14 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.0.0", "version " + BbProcessor::version());
-    check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
+    check (BbProcessor::version() == "1.1.0", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.1.0" && p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
     waitAnalysis (p);
     const juce::String want = "introhalf:1-8 drop:9-15 smallmini:16-16 drop:17-23 smallmini:24-24 full:25-40 drop:41-47 smallmini:48-48 drop:49-55 smallmini:56-56 full:57-96 "
                               "drop:97-103 smallmini:104-104 drop:105-111 smallmini:112-112 drop:113-119 smallmini:120-120 drop:121-127 smallmini:128-128 drop:129-135 "
-                              "smallmini:136-136 drop:137-143 outro:144-148 ";
+                              "smallmini:136-136 drop:137-143 outro:144-148 mixcheck:149-156 ";
     check (timelineString (p.song) == want, "timeline: " + timelineString (p.song));
     check (std::abs (p.song.bpm - 160.0) < 0.01 && p.song.mode == bb::Mode::File && p.hasTrackAudio(), "160 BPM, file mode, track audio kept for previews");
     check (p.selectedIndex() >= 0 && p.song.boxes[(size_t) p.selectedIndex()].type == bb::BoxType::Full, "first full breakdown selected");
@@ -150,11 +150,23 @@ int main (int argc, char** argv)
         auto fs = p.allLanesMidiForDrag();
         auto ms = readMidi (fs);
         check (ms != nullptr && ms->getNumTracks() >= 10, "all drop lanes, whole song: " + juce::String (ms ? ms->getNumTracks() - 1 : 0) + " tracks");
-        bool kick = false;
+        bool kickOnlyInMixCheck = true, kickFound = false, mixNotes = false;
         for (int t = 1; ms && t < ms->getNumTracks(); ++t)
+        {
+            bool isKick = false;
             for (int i = 0; i < ms->getTrack (t)->getNumEvents(); ++i)
-                if (ms->getTrack (t)->getEventPointer (i)->message.isTextMetaEvent() && ms->getTrack (t)->getEventPointer (i)->message.getTextFromTextMetaEvent() == "Kick") kick = true;
-        check (! kick, "no kick lane written for a learned track");
+                if (ms->getTrack (t)->getEventPointer (i)->message.isTextMetaEvent() && ms->getTrack (t)->getEventPointer (i)->message.getTextFromTextMetaEvent() == "Kick") isKick = true;
+            for (int i = 0; i < ms->getTrack (t)->getNumEvents(); ++i)
+            {
+                const auto& m = ms->getTrack (t)->getEventPointer (i)->message;
+                if (! m.isNoteOn()) continue;
+                const bool inMix = m.getTimeStamp() >= 148 * 4 * 960.0 - 1;
+                mixNotes = mixNotes || inMix;
+                if (isKick) { kickFound = true; kickOnlyInMixCheck = kickOnlyInMixCheck && inMix; }
+            }
+        }
+        check (kickFound && kickOnlyInMixCheck, "learned track: the kick lane only plays in the mix check");
+        check (mixNotes, "the mix check (bars 149-156) is in the whole-song clips");
         auto fb = p.allBreaksMidiForDrag();
         auto mb = readMidi (fb);
         check (mb != nullptr && mb->getNumTracks() >= 5, "all breakdowns in one file: " + juce::String (mb ? mb->getNumTracks() - 1 : 0) + " tracks");
@@ -236,6 +248,10 @@ int main (int argc, char** argv)
         bb::setLaneMuted (p.song, full, bb::BK_Crash, true);
         b.set ("extreme", 87);
         p.song.dropLanes[2].name = "Open Hat Renamed";
+        const int mainDrop = p.song.boxAtBar (100);
+        bb::setLaneStandard (p.song, mainDrop, 4, true);
+        bb::setLaneStandardEverywhere (p.song, 1, true);
+        p.song.boxes[(size_t) mainDrop].set ("hatStd", 1);
         std::swap (p.song.dropLanes[3], p.song.dropLanes[4]);
         p.songChanged();
         check (p.boxNotes (full).size() > 0 && b.hist.size() == 3, "dice history " + juce::String ((int) b.hist.size()) + " (was " + juce::String ((int) before) + " notes)");
@@ -262,6 +278,8 @@ int main (int argc, char** argv)
         }
         check (same, "every box gives the same notes after reopening (dice, locks, mutes, settings, lanes, shapes)");
         check (p2.laneSampleName (BbProcessor::breakKey (bb::BK_Snare)) == "bb_snare" && p2.song.dropLanes[2].name == "Open Hat Renamed", "samples and lane names restored");
+        check (p2.song.boxes[(size_t) p2.song.boxAtBar (100)].standard == p.song.boxes[(size_t) p.song.boxAtBar (100)].standard
+               && ! p2.song.boxes[(size_t) p2.song.boxAtBar (100)].standard.empty(), "STD lanes restored");
         check (p2.hasTrackAudio(), "track audio reloaded from its file for previews");
     }
 
@@ -313,7 +331,7 @@ int main (int argc, char** argv)
         buf.clear();
         p.processBlock (buf, midi);
         p.startScratch ("Hard techno track");
-        check (p.song.scratch() && p.song.boxes.size() == 11 && std::abs (p.song.bpm - 150.0) < 1e-6 && ! p.hasTrackAudio(), "scratch template, tempo from Ableton");
+        check (p.song.scratch() && p.song.boxes.size() == 12 && std::abs (p.song.bpm - 150.0) < 1e-6 && ! p.hasTrackAudio(), "scratch template, tempo from Ableton");
         const int n0 = (int) p.song.boxes.size();
         bb::addBox (p.song, bb::BoxType::Filler, 8, 3);
         bb::resizeBox (p.song, 3, p.song.boxes[3].start, p.song.boxes[3].start + 14);
@@ -332,6 +350,7 @@ int main (int argc, char** argv)
         p.processBlock (buf, midi);
         pump (200);
         check (std::abs (p.song.bpm - 140.0) < 1e-6, "scratch follows Ableton's tempo");
+        check (p.song.boxes.back().type == bb::BoxType::MixCheck, "scratch template ends with the mix check");
     }
 
     std::cout << "Editor" << std::endl;
@@ -371,6 +390,23 @@ int main (int argc, char** argv)
         pump (150);
         snapshot (*ed, outDir.getChildFile ("screenshot_lanes.png"));
         be->showLaneManager (false);
+        // the mix check, then a drop with STD lanes
+        be->select (pv.song.boxes.back().uid);
+        pump (150);
+        snapshot (*ed, outDir.getChildFile ("screenshot_mixcheck.png"));
+        const int md = pv.song.boxAtBar (100);
+        for (int lane : { 1, 4, 5 }) bb::setLaneStandard (pv.song, md, lane, true);
+        be->select (pv.song.boxes[(size_t) md].uid);
+        pump (150);
+        snapshot (*ed, outDir.getChildFile ("screenshot_std.png"));
+        // delete key: removing the mix check shortens the song by 8 bars
+        const int barsBefore = pv.song.bars;
+        be->select (pv.song.boxes.back().uid);
+        be->keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
+        check (bb::mixCheckIndex (pv.song) < 0 && pv.song.bars == barsBefore - 8, "Delete key removes the selected box");
+        be->select (pv.song.boxes[(size_t) md].uid);
+        be->keyPressed (juce::KeyPress (juce::KeyPress::backspaceKey));
+        check (pv.song.boxes[(size_t) md].type == bb::BoxType::Empty && pv.song.bars == barsBefore - 8, "on a learned track a deleted drop leaves an empty space");
         // scratch, with an extreme full breakdown
         pv.startScratch ("Hard techno track");
         int fi = -1;

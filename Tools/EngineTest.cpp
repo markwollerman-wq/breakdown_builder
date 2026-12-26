@@ -82,7 +82,19 @@ int main (int argc, char** argv)
             if ((n.lane == BK_Kick || n.lane == BK_KickThin) && bar < (int) song.kickMap.size() && (song.kickMap[(size_t) bar] == 'K' || song.kickMap[(size_t) bar] == 'k')) kickOnReturn = true;
         }
         CHECK (! kickOnReturn, "follow mode leaves your kick returns alone");
-        CHECK (generateBox (song, (int) song.boxes.size() - 1).empty(), "learned outro is ignored");
+        CHECK (song.boxes.back().type == BoxType::MixCheck && song.boxes.back().start == 148 && song.boxes.back().len == 8 && song.bars == 156,
+               "mix check: 8 bars past the end of the track (bars 149-156)");
+        CHECK (generateBox (song, (int) song.boxes.size() - 2).empty() && song.boxes[song.boxes.size() - 2].type == BoxType::Outro, "learned outro is ignored");
+        {
+            // the mix check writes every enabled drop lane, the kick too, in every bar where its groove plays
+            const int mc = (int) song.boxes.size() - 1;
+            const auto v = generateBox (song, mc);
+            std::set<int> lanes;
+            for (auto& n : v) lanes.insert (n.lane);
+            int enabled = 0;
+            for (auto& l : song.dropLanes) enabled += l.enabled;
+            CHECK ((int) lanes.size() == enabled && countLane (v, 0) == 32, "mix check plays all %d lanes (%zu), kick on every beat (%d)", enabled, lanes.size(), countLane (v, 0));
+        }
         if (argc > 3)
         {
             WavData c8, c40;
@@ -113,19 +125,22 @@ int main (int argc, char** argv)
         Song s;
         s.mode = Mode::Scratch;
         applyTemplate (s, "Hard techno track");
-        CHECK (s.bars == 16 + 15 + 1 + 16 + 4 + 16 + 32 + 15 + 1 + 16 + 16, "template length %d", s.bars);
+        CHECK (s.bars == 16 + 15 + 1 + 16 + 4 + 16 + 32 + 15 + 1 + 16 + 16 + 8, "template length %d (with the 8-bar mix check)", s.bars);
+        CHECK (s.boxes.back().type == BoxType::MixCheck, "templates end with a mix check");
         const int n0 = (int) s.boxes.size();
-        addBox (s, BoxType::Mini, 3);
-        CHECK ((int) s.boxes.size() == n0 + 1 && s.boxes.back().type == BoxType::SmallMini, "a 3-bar Mini becomes a Small Mini");
-        resizeBox (s, (int) s.boxes.size() - 1, 0, s.boxes.back().start + 10);
-        CHECK (s.boxes.back().type == BoxType::Filler && s.boxes.back().len == 10, "stretching to 10 bars makes it a Filler");
-        resizeBox (s, (int) s.boxes.size() - 1, 0, s.boxes.back().start + 20);
-        CHECK (s.boxes.back().type == BoxType::Full, "and to 20 bars a Full");
-        setType (s, (int) s.boxes.size() - 1, BoxType::Mini);
-        resizeBox (s, (int) s.boxes.size() - 1, 0, s.boxes.back().start + 24);
-        CHECK (s.boxes.back().type == BoxType::Mini && s.boxes.back().pinned, "a type picked by hand stays");
+        const int ai = addBox (s, BoxType::Mini, 3);
+        CHECK ((int) s.boxes.size() == n0 + 1 && s.boxes[(size_t) ai].type == BoxType::SmallMini && s.boxes.back().type == BoxType::MixCheck, "a 3-bar Mini becomes a Small Mini, added before the mix check");
+        resizeBox (s, ai, 0, s.boxes[(size_t) ai].start + 10);
+        CHECK (s.boxes[(size_t) ai].type == BoxType::Filler && s.boxes[(size_t) ai].len == 10, "stretching to 10 bars makes it a Filler");
+        resizeBox (s, ai, 0, s.boxes[(size_t) ai].start + 20);
+        CHECK (s.boxes[(size_t) ai].type == BoxType::Full, "and to 20 bars a Full");
+        setType (s, ai, BoxType::Mini);
+        resizeBox (s, ai, 0, s.boxes[(size_t) ai].start + 24);
+        CHECK (s.boxes[(size_t) ai].type == BoxType::Mini && s.boxes[(size_t) ai].pinned, "a type picked by hand stays");
         const int before = s.bars;
         moveBox (s, (int) s.boxes.size() - 1, 0);
+        CHECK (s.boxes.back().type == BoxType::MixCheck, "the mix check can't be moved from the end");
+        moveBox (s, ai, 0);
         CHECK (s.boxes[0].type == BoxType::Mini && s.boxes[0].start == 0 && s.boxes[1].start == 24 && s.bars == before, "reorder keeps boxes back to back");
         duplicateBox (s, 1);
         CHECK (s.boxes[2].type == s.boxes[1].type && s.boxes[2].start == s.boxes[1].end(), "duplicate");
@@ -253,7 +268,7 @@ int main (int argc, char** argv)
         int firstDrop = -1;
         for (size_t i = 0; i < s.boxes.size(); ++i) if (s.boxes[i].type == BoxType::Drop) { firstDrop = (int) i; break; }
         CHECK (boxEnergy (s, firstDrop) < boxEnergy (s, main) && boxEnergy (s, main) == 1.0, "first drop lighter than the main drop");
-        int outro = (int) s.boxes.size() - 1;
+        int outro = (int) s.boxes.size() - 2;
         CHECK (s.boxes[(size_t) outro].type == BoxType::Outro && boxEnergy (s, outro) < boxEnergy (s, firstDrop), "outro lightest");
         auto lanesAt = [&] (int idx, int bar)
         {
@@ -278,6 +293,68 @@ int main (int argc, char** argv)
         for (auto& n : wb) { const int bi = s.boxAtBar ((int) std::min (n.beat / 4.0, s.bars - 1.0)); if (bi >= 0 && isDropType (s.boxes[(size_t) bi].type) && std::fmod (n.beat, 4.0) > 0.01) breaksOnly = false; }
         CHECK (dropsOnly && ! wd.empty(), "whole-song clips contain only drops");
         CHECK (breaksOnly && ! wb.empty(), "breakdown MIDI stays inside the breakdowns");
+        // ---- standard grooves and the STD switch
+        {
+            int clapLane = -1, hatLane = -1, rideLane = -1;
+            for (int i = 0; i < (int) s.dropLanes.size(); ++i)
+            {
+                if (s.dropLanes[(size_t) i].role == Role::Clap) clapLane = i;
+                if (s.dropLanes[(size_t) i].role == Role::ClosedHat) hatLane = i;
+                if (s.dropLanes[(size_t) i].role == Role::Ride) rideLane = i;
+            }
+            auto onlyLane = [&] (int idx, int lane) { std::vector<Note> r; for (auto& n : generateBox (s, idx)) if (n.lane == lane) r.push_back (n); return r; };
+            Box& md = s.boxes[(size_t) main];
+            md.set ("humanize", 20);
+            setLaneStandard (s, main, clapLane, true);
+            const auto c1 = onlyLane (main, clapLane);
+            bool std24 = ! c1.empty();
+            for (auto& n : c1) std24 = std24 && (std::abs (std::fmod (n.beat, 4.0) - 1.0) < 0.02 || std::abs (std::fmod (n.beat, 4.0) - 3.0) < 0.02);
+            CHECK (std24 && (int) c1.size() == md.len * 2, "STD clap: beats 2 and 4 in every bar (%zu notes)", c1.size());
+            for (int d = 0; d < 6; ++d) diceNew (md);
+            const auto c2 = onlyLane (main, clapLane);
+            bool same = c1.size() == c2.size();
+            for (size_t k = 0; same && k < c1.size(); ++k) same = c1[k].beat == c2[k].beat && c1[k].vel == c2[k].vel;
+            CHECK (same, "the dice leaves a STD lane alone");
+            setLaneStandard (s, main, rideLane, true);
+            const auto rd = onlyLane (main, rideLane);
+            bool late = ! rd.empty();
+            for (auto& n : rd) late = late && n.beat >= 8 * 4.0 - 1e-6;   // the ride comes in at bar 9 of the drop (tier 2, every 4 bars)
+            CHECK (late, "a STD lane still comes in at its point in the build-up");
+            setLaneStandard (s, main, hatLane, true);
+            const int h16 = (int) onlyLane (main, hatLane).size();
+            md.set ("hatStd", 1);
+            const int h8 = (int) onlyLane (main, hatLane).size();
+            CHECK (h16 == md.len * 16 && h8 == md.len * 4, "closed hat standard switch: 16ths %d, off-beat 8ths %d", h16, h8);
+            setLaneStandardEverywhere (s, clapLane, true);
+            int stdBoxes = 0, dropBoxes = 0;
+            for (int i = 0; i < (int) s.boxes.size(); ++i) if (isDropType (s.boxes[(size_t) i].type)) { ++dropBoxes; stdBoxes += isLaneStandard (s, i, clapLane); }
+            CHECK (stdBoxes == dropBoxes, "standard in every drop (%d of %d)", stdBoxes, dropBoxes);
+            setLaneStandardEverywhere (s, clapLane, false);
+            setLaneStandard (s, main, hatLane, false);
+            setLaneStandard (s, main, rideLane, false);
+            md.set ("hatStd", 0);
+            // mix check at variation 0: every lane on its standard groove; turning it up changes things
+            const int mc = mixCheckIndex (s);
+            CHECK (mc == (int) s.boxes.size() - 1, "mix check is the last box");
+            const auto m0 = generateBox (s, mc);
+            int claps = 0;
+            for (auto& n : m0) if (n.lane == clapLane) claps += (std::abs (std::fmod (n.beat, 4.0) - 1.0) < 1e-6 || std::abs (std::fmod (n.beat, 4.0) - 3.0) < 1e-6);
+            CHECK (claps == 16 && countLane (m0, clapLane) == 16, "mix check clap on 2 and 4 (%d)", claps);
+            diceNew (s.boxes[(size_t) mc]);
+            CHECK (generateBox (s, mc).size() == m0.size(), "variation 0 ignores the dice");
+            s.boxes[(size_t) mc].set ("variation", 80);
+            CHECK (generateBox (s, mc).size() != m0.size(), "variation up: the real drop patterns");
+            s.boxes[(size_t) mc].set ("variation", 0);
+            bool inSong = false;
+            for (auto& n : wholeSongDrops (s)) inSong = inSong || n.beat >= s.boxes[(size_t) mc].start * 4.0;
+            CHECK (inSong, "the mix check is part of the whole-song clips");
+            Song del = s;
+            const int b0 = del.bars;
+            removeBox (del, mixCheckIndex (del));
+            CHECK (mixCheckIndex (del) < 0 && del.bars == b0 - 8, "the mix check can be deleted");
+            addMixCheck (del);
+            CHECK (mixCheckIndex (del) == (int) del.boxes.size() - 1 && del.bars == b0, "and added back at the end");
+        }
         // learned mode: no kick lane in drops
         Song ls = s;
         ls.mode = Mode::File;

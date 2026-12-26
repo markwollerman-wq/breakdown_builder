@@ -380,5 +380,6 @@ void songFromAnalysis (Song& song, const Analysis& a)
         song.boxes.push_back (b);
     }
     normalise (song);
+    addMixCheck (song);   // 8 bars past the end of the track: every drop lane at once, for balancing
 }
 } // namespace bb

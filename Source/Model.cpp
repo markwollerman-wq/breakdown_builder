@@ -17,6 +17,7 @@ const char* typeName (BoxType t)
         case BoxType::Full:      return "Full Breakdown";
         case BoxType::Outro:     return "Outro";
         case BoxType::Empty:     return "Empty";
+        case BoxType::MixCheck:  return "Mix Check";
     }
     return "?";
 }
@@ -34,13 +35,14 @@ const char* typeId (BoxType t)
         case BoxType::Full:      return "full";
         case BoxType::Outro:     return "outro";
         case BoxType::Empty:     return "empty";
+        case BoxType::MixCheck:  return "mixcheck";
     }
     return "empty";
 }
 
 BoxType typeFromId (const std::string& s)
 {
-    for (auto t : { BoxType::IntroHalf, BoxType::IntroFull, BoxType::Drop, BoxType::SmallMini, BoxType::Mini, BoxType::Filler, BoxType::Full, BoxType::Outro })
+    for (auto t : { BoxType::IntroHalf, BoxType::IntroFull, BoxType::Drop, BoxType::SmallMini, BoxType::Mini, BoxType::Filler, BoxType::Full, BoxType::Outro, BoxType::MixCheck })
         if (s == typeId (t)) return t;
     return BoxType::Empty;
 }
@@ -105,6 +107,7 @@ static const std::vector<std::string> kOnOff { "Off", "On" };
 static const std::vector<std::string> kPickup { "Off", "Kick on 4&", "Two 16ths" };
 static const std::vector<std::string> kRollLanes { "Snare", "Clap", "Snare + clap", "Snare + kick", "Everything" };
 static const std::vector<std::string> kCurve { "Standard", "Fast", "Slow" };
+static const std::vector<std::string> kHatStd { "16ths", "Off-beat 8ths" };
 
 const std::vector<ParamDef>& paramsFor (BoxType t)
 {
@@ -183,6 +186,14 @@ const std::vector<ParamDef>& paramsFor (BoxType t)
         knob ("stabs", "Stabs", 0, 100, 40, " %"),
         knob ("swing", "Swing", 0, 60, 0, " %"),
         knob ("humanize", "Humanise", 0, 100, 20, " %"),
+        choice ("hatStd", "Standard Closed Hat", kHatStd, 0),
+    };
+    static const std::vector<ParamDef> mixCheck {
+        choice ("style", "Style", { "Hard Techno", "Industrial", "Hard Groove", "Schranz" }, 0),
+        knob ("variation", "Variation", 0, 100, 0, " %"),
+        choice ("hatStd", "Standard Closed Hat", kHatStd, 0),
+        knob ("swing", "Swing", 0, 60, 0, " %"),
+        knob ("humanize", "Humanise", 0, 100, 0, " %"),
     };
     static const std::vector<ParamDef> introFull = []
     {
@@ -205,6 +216,7 @@ const std::vector<ParamDef>& paramsFor (BoxType t)
         case BoxType::Drop:      return drop;
         case BoxType::Outro:     return drop;
         case BoxType::IntroFull: return introFull;
+        case BoxType::MixCheck:  return mixCheck;
         case BoxType::Empty:     return none;
     }
     return none;
@@ -327,6 +339,8 @@ int addBox (Song& song, BoxType t, int len, int atIndex)
 {
     Box b = makeBox (song, t, len);
     if (atIndex < 0 || atIndex > (int) song.boxes.size()) atIndex = (int) song.boxes.size();
+    if (t != BoxType::MixCheck && ! song.boxes.empty() && song.boxes.back().type == BoxType::MixCheck)
+        atIndex = std::min (atIndex, (int) song.boxes.size() - 1);   // new parts go before the mix check
     song.boxes.insert (song.boxes.begin() + atIndex, b);
     if (! song.scratch()) song.bars += b.len;
     normalise (song);
@@ -350,6 +364,15 @@ void resizeBox (Song& song, int index, int newStart, int newEnd)
     {
         // scratch: the right edge sets the length, everything after moves along
         v[(size_t) index].len = std::max (1, newEnd - v[(size_t) index].start);
+        normalise (song);
+        return;
+    }
+    // the mix check is always the last box: its length simply changes the song length
+    if (v[(size_t) index].type == BoxType::MixCheck && index == (int) v.size() - 1)
+    {
+        const int nl = std::max (1, newEnd - v[(size_t) index].start);
+        song.bars += nl - v[(size_t) index].len;
+        v[(size_t) index].len = nl;
         normalise (song);
         return;
     }
@@ -414,6 +437,11 @@ void removeBox (Song& song, int index)
 {
     if (index < 0 || index >= (int) song.boxes.size()) return;
     if (song.scratch()) song.boxes.erase (song.boxes.begin() + index);
+    else if (song.boxes[(size_t) index].type == BoxType::MixCheck)
+    {
+        song.bars -= song.boxes[(size_t) index].len;
+        song.boxes.erase (song.boxes.begin() + index);
+    }
     else
     {
         auto& b = song.boxes[(size_t) index];
@@ -431,6 +459,8 @@ void moveBox (Song& song, int from, int to)
     auto& v = song.boxes;
     if (! song.scratch() || from < 0 || from >= (int) v.size()) return;
     to = std::clamp (to, 0, (int) v.size() - 1);
+    if (v[(size_t) from].type == BoxType::MixCheck) return;                       // the mix check stays at the end
+    if (! v.empty() && v.back().type == BoxType::MixCheck) to = std::min (to, (int) v.size() - 2);
     if (from == to) return;
     Box b = v[(size_t) from];
     v.erase (v.begin() + from);
@@ -440,7 +470,7 @@ void moveBox (Song& song, int from, int to)
 
 int duplicateBox (Song& song, int index)
 {
-    if (! song.scratch() || index < 0 || index >= (int) song.boxes.size()) return -1;
+    if (! song.scratch() || index < 0 || index >= (int) song.boxes.size() || song.boxes[(size_t) index].type == BoxType::MixCheck) return -1;
     Box b = song.boxes[(size_t) index];
     b.uid = song.nextUid++;
     song.boxes.insert (song.boxes.begin() + index + 1, b);
@@ -452,7 +482,7 @@ bool splitBox (Song& song, int index, int atBar)
 {
     if (index < 0 || index >= (int) song.boxes.size()) return false;
     Box& b = song.boxes[(size_t) index];
-    if (atBar <= b.start || atBar >= b.end()) return false;
+    if (b.type == BoxType::MixCheck || atBar <= b.start || atBar >= b.end()) return false;
     Box second = b;
     second.uid = song.nextUid++;
     second.len = b.end() - atBar;
@@ -470,6 +500,7 @@ bool mergeWithNext (Song& song, int index)
 {
     auto& v = song.boxes;
     if (index < 0 || index + 1 >= (int) v.size()) return false;
+    if (v[(size_t) index].type == BoxType::MixCheck || v[(size_t) index + 1].type == BoxType::MixCheck) return false;
     Box& a = v[(size_t) index];
     const Box& n = v[(size_t) index + 1];
     if (a.type == BoxType::Empty) { Box keep = n; keep.len += a.len; v[(size_t) index] = keep; }
@@ -495,6 +526,7 @@ void setType (Song& song, int index, BoxType t)
 {
     if (index < 0 || index >= (int) song.boxes.size()) return;
     Box& b = song.boxes[(size_t) index];
+    if (b.type == BoxType::MixCheck || t == BoxType::MixCheck) return;
     if (b.type == BoxType::Empty) { fillEmpty (song, index, t); return; }
     if (b.type != t) { b.s.clear(); b.locked.clear(); b.muted.clear(); }
     b.type = t;
@@ -527,5 +559,24 @@ void applyTemplate (Song& song, const std::string& name)
         song.boxes.push_back (b);
     }
     normalise (song);
+    if (! parts.empty()) addMixCheck (song);
+}
+
+int mixCheckIndex (const Song& song)
+{
+    for (size_t i = 0; i < song.boxes.size(); ++i)
+        if (song.boxes[i].type == BoxType::MixCheck) return (int) i;
+    return -1;
+}
+
+int addMixCheck (Song& song, int len)
+{
+    const int existing = mixCheckIndex (song);
+    if (existing >= 0) return existing;
+    Box b = makeBox (song, BoxType::MixCheck, len);
+    song.boxes.push_back (b);
+    if (! song.scratch()) song.bars += b.len;
+    normalise (song);
+    return (int) song.boxes.size() - 1;
 }
 } // namespace bb

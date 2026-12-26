@@ -32,4 +32,8 @@ void unlockLane (Song&, int boxIndex, int lane);
 bool isLaneLocked (const Song&, int boxIndex, int lane);
 bool isLaneMuted (const Song&, int boxIndex, int lane);
 void setLaneMuted (Song&, int boxIndex, int lane, bool muted);
+// standard grooves for drop lanes (clap on 2 and 4 and so on): the dice leaves them alone
+bool isLaneStandard (const Song&, int boxIndex, int lane);
+void setLaneStandard (Song&, int boxIndex, int lane, bool on);
+void setLaneStandardEverywhere (Song&, int lane, bool on);   // every drop-type box
 } // namespace bb

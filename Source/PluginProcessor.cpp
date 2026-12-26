@@ -318,8 +318,8 @@ void BbProcessor::finishAnalysis()
     selectedUid = song.boxes.empty() ? -1 : song.boxes.front().uid;
     for (auto& b : song.boxes) breaks += bb::isBreak (b.type);
     for (auto& b : song.boxes) if (b.type == bb::BoxType::Full) { selectedUid = b.uid; break; }
-    status = "Learned " + trackName + ": " + juce::String (song.bpm, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM, " + juce::String (song.bars)
-             + " bars, " + juce::String ((int) song.boxes.size()) + " boxes (" + juce::String (breaks) + " breakdowns)";
+    status = "Learned " + trackName + ": " + juce::String (song.bpm, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM, " + juce::String (a.bars)
+             + " bars, " + juce::String ((int) song.boxes.size() - 1) + " boxes (" + juce::String (breaks) + " breakdowns) + an 8-bar mix check at the end";
     rebuildSounds();
     songChanged();
 }
@@ -810,6 +810,9 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
         juce::StringArray m;
         for (auto v : b.muted) m.add (juce::String (v));
         x.setProperty ("muted", m.joinIntoString (","), nullptr);
+        juce::StringArray sd;
+        for (auto v : b.standard) sd.add (juce::String (v));
+        x.setProperty ("std", sd.joinIntoString (","), nullptr);
         for (auto& kv : b.s) x.setProperty ("s_" + juce::String (kv.first), kv.second, nullptr);
         for (auto& kv : b.locked)
         {
@@ -892,6 +895,7 @@ void BbProcessor::setStateInformation (const void* data, int size)
         if (b.hist.empty()) b.hist = { b.seed };
         b.histPos = juce::jlimit (0, (int) b.hist.size() - 1, (int) x.getProperty ("histPos", 0));
         for (auto& t : juce::StringArray::fromTokens (x.getProperty ("muted").toString(), ",", "")) if (t.isNotEmpty()) b.muted.insert (t.getIntValue());
+        for (auto& t : juce::StringArray::fromTokens (x.getProperty ("std").toString(), ",", "")) if (t.isNotEmpty()) b.standard.insert (t.getIntValue());
         for (int i = 0; i < x.getNumProperties(); ++i)
         {
             const auto name = x.getPropertyName (i).toString();

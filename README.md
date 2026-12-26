@@ -1,4 +1,4 @@
-# Breakdown Builder (WOLLER): v1.0.0
+# Breakdown Builder (WOLLER): v1.1.0
 
 Breakdown Builder learns your track (or lets you build an arrangement from scratch), finds the drops and the breakdowns, and writes the drums for them as MIDI you drag into Ableton: builds, rolls, fake drops, fills and a full percussion arrangement for the drops.
 
@@ -18,6 +18,7 @@ The tempo comes from the kicks when learning, and from Ableton when building fro
 - **Dark boxes are breakdowns.** A Full breakdown shows its plan in colour along the bottom: red for fake-drop kicks, pink for thin kicks, orange for rolls, yellow for fills and pickups, black for silent bars.
 - The small red marks along the top are the kicks it heard, bar by bar.
 - **Click** a box to edit it. **Drag an edge** to resize it bar by bar. In scratch mode, **drag a box** to reorder it.
+- **Delete** (or Backspace) removes the selected box after you've clicked the timeline; right-click → Delete works too.
 - **Right-click** a box to change its type, split it at a bar, merge it with the next box, duplicate it, delete it, or pin its type.
 - On a learned track the song length is fixed. Shrinking a box leaves an **empty space (+)**: click it, or drop a part on it, to add a box there.
 
@@ -33,6 +34,7 @@ The tempo comes from the kicks when learning, and from Ableton when building fro
 | **Filler** | 7-12 bars |
 | **Full Breakdown** | 13 bars or more (32 by default from scratch) |
 | **Outro** | Ignored on a learned track; a DJ-friendly mix-out in scratch mode |
+| **Mix Check** | 8 bars after the outro where every drop lane plays at once (see below) |
 
 A kick that comes back inside a breakdown for **under 4 bars**, or **under 8 bars and lighter than the real drops**, is a **fake drop**: it stays part of the breakdown. The last bar of an 8-bar drop phrase stays with the drop as its small mini, so breakdowns start on the right bar. If a box is wrong, resize, split or merge it.
 
@@ -61,6 +63,13 @@ Drop lanes: Closed Hat, Open Hat, Ride, Clap, Snare, Ghost Snare, Rim, Shaker, C
 - **Energy builds through the track:** moderate after the intro, rising to the **main drop** (the drop after the longest full breakdown) at 100%. Drops after it sit at 85%, and the outro is lighter. Set a box's energy yourself with Energy: Manual.
 - **Style:** Hard Techno, Industrial, Hard Groove or Schranz. Plus variation (pattern B after a break, and changes every 8 bars), fills at phrase ends and before breaks (snare runs, tom runs, hat drop-outs), screech stabs, swing and humanise.
 - **Per box:** mute lanes, lock lanes, and dice. Every change updates the whole-song clip.
+- **STD (standard groove):** switch it on for a lane and that lane plays its basic groove in this box: clap on 2 and 4, kick four on the floor, closed hat 16ths (or off-beat 8ths: *Standard Closed Hat*), open hat on the off-beats, and so on. **The dice leaves STD lanes alone**, and fills don't touch them, but they still come in at their usual point in the build-up and follow the energy and mutes. Click a lane's name for **Standard in every drop** or **Back to generated in every drop**. Unlike L (lock), which freezes whatever pattern a lane has, STD always gives the clean standard pattern, even after you resize the box.
+
+### Mix Check
+An **8-bar MIX CHECK** box sits after the outro (on a learned track it's past the end of your track, so it takes nothing from the song). **Every drop lane plays at once**, the kick too, even on a learned track, so you can balance all your sounds in one place. It's part of the whole-song clips, so the last 8 bars of every lane are your balancing section.
+- **Variation 0** (the default): every lane plays its standard groove. Turn Variation up to hear your drops' real patterns instead.
+- Style, the closed hat switch (16ths or off-beat 8ths), swing and humanise are on the box. Stretch it to change its length.
+- Delete it like any box; right-click the timeline → **Add the 8-bar mix check at the end** to bring it back (or the MIX CHECK part in scratch mode).
 
 ## Into Ableton
 
@@ -98,7 +107,7 @@ Your Ableton set remembers everything: the timeline, every box's settings and di
    xattr -cr ~/Library/Audio/Plug-Ins/VST3/"Breakdown Builder.vst3"
    lipo -archs ~/Library/Audio/Plug-Ins/VST3/"Breakdown Builder.vst3/Contents/MacOS/Breakdown Builder"
    ```
-3. Quit Ableton (Cmd+Q) and reopen it. In **Settings → Plug-Ins**, hold **Option** and click **Rescan**. It appears under **Plug-Ins → WOLLER → Breakdown Builder**, with **v1.0.0** in its top-left corner.
+3. Quit Ableton (Cmd+Q) and reopen it. In **Settings → Plug-Ins**, hold **Option** and click **Rescan**. It appears under **Plug-Ins → WOLLER → Breakdown Builder**, with **v1.1.0** in its top-left corner.
 
 **If Ableton won't load it,** check Ableton's log before changing anything:
 ```
@@ -121,6 +130,7 @@ Plugin tests: add `-DBB_BUILD_TESTS=ON`, then run `BbTest out full_track.wav [8b
 
 ## Versions
 
+- **v1.1.0:** The 8-bar Mix Check after the outro (every drop lane at once, standard grooves at Variation 0). STD switch per drop lane, plus Standard / Generated in every drop. Standard closed hat switch (16ths or off-beat 8ths). The Delete key removes the selected box.
 - **v1.0.0:** First release. Learning from a file or live, start from scratch with templates and a parts palette, timeline editing, every breakdown type with Extreme, follow-your-kicks and learned shapes, dice with history, lane lock and mute, the drop arrangement with energy building to the main drop, the lane manager, whole-song and per-breakdown MIDI drags, built-in sounds or your samples, and preview with your track underneath or in time with Ableton.
 
 ## Licence note

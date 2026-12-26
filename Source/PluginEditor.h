@@ -27,7 +27,8 @@ private:
 class TimelineView : public juce::Component, public juce::FileDragAndDropTarget, public juce::DragAndDropTarget
 {
 public:
-    TimelineView (BbEditor& e, BbProcessor& p) : ed (e), proc (p) {}
+    TimelineView (BbEditor& e, BbProcessor& p) : ed (e), proc (p) { setWantsKeyboardFocus (true); }
+    bool keyPressed (const juce::KeyPress&) override;
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -83,7 +84,7 @@ private:
         int lane;            // breakdown lane, or drop lane index
         juce::String name, key;
         int soloKey;
-        std::unique_ptr<juce::TextButton> mute, lock, solo;
+        std::unique_ptr<juce::TextButton> mute, lock, solo, stdBtn;
         std::unique_ptr<DragOut> drag;
     };
     int rowAt (int y) const;
@@ -97,7 +98,7 @@ private:
     bool dropBox = false;
     int hoverRow = -1;
     std::unique_ptr<juce::FileChooser> chooser;
-    static constexpr int nameW = 238, headerH = 20;
+    static constexpr int nameW = 272, headerH = 20;
 };
 
 class LaneManager : public juce::Component
@@ -138,6 +139,8 @@ public:
     void edited (bool rebuildPanel = false);      // after any change to the song
     void setStatus (const juce::String&, bool error = false);
     void showLaneManager (bool show);
+    void deleteSelected();
+    bool keyPressed (const juce::KeyPress&) override;
     woller::Look look;
 
 private:
