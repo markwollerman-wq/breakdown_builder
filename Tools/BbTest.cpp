@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.2.0", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.3.0", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -149,10 +149,29 @@ int main (int argc, char** argv)
         for (int t = 1; ma && t < ma->getNumTracks(); ++t)
         {
             const auto nm = breakNames[t - 1];
-            if (nm == "Kick") kickNotes = countNoteOns (*ma->getTrack (t));
+            if (nm == "Kick Primary") kickNotes = countNoteOns (*ma->getTrack (t));
             if (nm == "Snare") snareNotes = countNoteOns (*ma->getTrack (t));
         }
-        check (kickNotes == genKick && snareNotes == snare, "breakdown kick on the Kick track, snare on the Snare track");
+        check (kickNotes == genKick && snareNotes == snare, "breakdown kick on the Kick Primary track (the next drop uses Primary), snare on the Snare track");
+        check (breakNames.size() > 4 && breakNames[0] == "Kick Primary" && breakNames[1] == "Kick Secondary" && breakNames[2] == "Kick Third" && breakNames[3] == "Rolling Kicks" && breakNames[4] == "Kick Thin",
+               "kick tracks first: " + breakNames.joinIntoString (", ").substring (0, 70));
+        {
+            // switch the next drop to Rolling: the breakdown's kicks move to the Kick Third track
+            int nextDrop = -1;
+            for (int i = full + 1; i < (int) p.song.boxes.size() && nextDrop < 0; ++i) if (p.song.boxes[(size_t) i].type == bb::BoxType::Drop) nextDrop = i;
+            p.song.boxes[(size_t) nextDrop].set ("kick", 2);
+            p.songChanged();
+            auto mr = readMidi (p.allLanesMidiForDrag());
+            int third = 0, prim = 0;
+            for (int t = 1; mr && t < mr->getNumTracks(); ++t)
+            {
+                if (breakNames[t - 1] == "Kick Third") third = countNoteOns (*mr->getTrack (t));
+                if (breakNames[t - 1] == "Kick Primary") prim = countNoteOns (*mr->getTrack (t));
+            }
+            check (genKick == 0 || (third == genKick && prim == 0), "next drop on Rolling: breakdown kicks move to Kick Third (" + juce::String (third) + ")");
+            p.song.boxes[(size_t) nextDrop].set ("kick", 0);
+            p.songChanged();
+        }
         // every track has content, so Live can't skip any: empty lanes get a silent controller message
         int emptyTracks = 0, keepAlive = 0, stray = 0;
         for (int t = 1; ma && t < ma->getNumTracks(); ++t)
@@ -218,7 +237,7 @@ int main (int argc, char** argv)
         {
             bool isKick = false;
             for (int i = 0; i < ms->getTrack (t)->getNumEvents(); ++i)
-                if (ms->getTrack (t)->getEventPointer (i)->message.isTextMetaEvent() && ms->getTrack (t)->getEventPointer (i)->message.getTextFromTextMetaEvent() == "Kick") isKick = true;
+                if (ms->getTrack (t)->getEventPointer (i)->message.isTextMetaEvent() && ms->getTrack (t)->getEventPointer (i)->message.getTextFromTextMetaEvent().startsWith ("Kick")) isKick = true;
             for (int i = 0; i < ms->getTrack (t)->getNumEvents(); ++i)
             {
                 const auto& m = ms->getTrack (t)->getEventPointer (i)->message;
@@ -228,7 +247,7 @@ int main (int argc, char** argv)
                 if (isKick) { kickFound = true; kickOnlyInMixCheck = kickOnlyInMixCheck && inMix; }
             }
         }
-        check (kickFound && kickOnlyInMixCheck, "learned track: the kick lane only plays in the mix check");
+        check (kickFound && ! kickOnlyInMixCheck, "learned track: the kick lanes now play through the drops (Kick Primary by default)");
         check (mixNotes, "the mix check (bars 149-156) is in the whole-song clips");
         auto fb = p.allBreaksMidiForDrag();
         auto mb = readMidi (fb);

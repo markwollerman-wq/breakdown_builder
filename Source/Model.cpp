@@ -57,9 +57,9 @@ BoxType breakTypeForLength (int bars)
 
 static const char* kRoleNames[(int) Role::Count] = { "Kick", "Kick Thin", "Snare", "Clap", "Toms", "Closed Hat", "Open Hat", "Ride", "Ghost Snare", "Rim",
                                                      "Shaker", "Conga/Bongo", "Cowbell", "Tambourine", "Metal Hit", "Crash", "Impact", "Screech Stab",
-                                                     "Riser", "Reverse Crash", "Downlifter" };
+                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks" };
 static const char* kRoleIds[(int) Role::Count] = { "kick", "kickthin", "snare", "clap", "toms", "chat", "ohat", "ride", "ghost", "rim", "shaker", "conga",
-                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down" };
+                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll" };
 const char* roleName (Role r) { return kRoleNames[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 const char* roleId (Role r) { return kRoleIds[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 Role roleFromId (const std::string& s)
@@ -86,11 +86,42 @@ std::vector<DropLane> defaultDropLanes()
     {
         DropLane l;
         l.uid = uid++;
-        l.name = roleName (r);
+        l.name = r == Role::Kick ? "Kick Primary" : roleName (r);
         l.role = r;
         v.push_back (l);
     }
+    ensureKickLanes (v);
     return v;
+}
+
+void ensureKickLanes (std::vector<DropLane>& v)
+{
+    // Kick Primary, Kick Secondary, Kick Third, Rolling Kicks sit together at the top
+    int maxUid = 0, kickAt = -1;
+    for (size_t i = 0; i < v.size(); ++i)
+    {
+        maxUid = std::max (maxUid, v[i].uid);
+        if (v[i].role == Role::Kick && kickAt < 0) kickAt = (int) i;
+        if (v[i].role == Role::Kick && v[i].name == "Kick") v[i].name = "Kick Primary";
+    }
+    if (kickAt < 0)
+    {
+        DropLane k;
+        k.uid = ++maxUid; k.name = "Kick Primary"; k.role = Role::Kick;
+        v.insert (v.begin(), k);
+        kickAt = 0;
+    }
+    int at = kickAt + 1;
+    for (Role r : { Role::KickSecondary, Role::KickThird, Role::KickRolling })
+    {
+        bool has = false;
+        for (auto& l : v) has = has || l.role == r;
+        if (has) continue;
+        DropLane l;
+        l.uid = ++maxUid; l.name = roleName (r); l.role = r;
+        v.insert (v.begin() + std::min (at, (int) v.size()), l);
+        ++at;
+    }
 }
 
 // ================================================================ settings
@@ -177,6 +208,8 @@ const std::vector<ParamDef>& paramsFor (BoxType t)
         knob ("humanize", "Humanise", 0, 100, 15, " %"),
     };
     static const std::vector<ParamDef> drop {
+        choice ("kick", "Kick", { "Primary", "Secondary", "Rolling" }, 0),
+        choice ("rollPattern", "Rolling Pattern", { "16ths", "Classic", "Gallop", "Off-beat" }, 0),
         choice ("style", "Style", { "Hard Techno", "Industrial", "Hard Groove", "Schranz" }, 0),
         choice ("energyAuto", "Energy", { "Auto", "Manual" }, 0),
         knob ("energy", "Energy Level", 0, 100, 70, " %"),
@@ -190,6 +223,7 @@ const std::vector<ParamDef>& paramsFor (BoxType t)
     };
     static const std::vector<ParamDef> mixCheck {
         choice ("style", "Style", { "Hard Techno", "Industrial", "Hard Groove", "Schranz" }, 0),
+        choice ("rollPattern", "Rolling Pattern", { "16ths", "Classic", "Gallop", "Off-beat" }, 0),
         knob ("variation", "Variation", 0, 100, 0, " %"),
         choice ("hatStd", "Standard Closed Hat", kHatStd, 0),
         knob ("swing", "Swing", 0, 60, 0, " %"),

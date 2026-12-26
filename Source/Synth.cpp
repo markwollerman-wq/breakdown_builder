@@ -56,9 +56,9 @@ float metal (double t, double scale)
     return m / 6.0f;
 }
 
-SampleRef kick (double sr, bool thin)
+SampleRef kick (double sr, bool thin, double endF = 48.0, double sweep = 150.0, double decay = 6.5, double drive = 1.6, double len = 0.45)
 {
-    const int n = (int) (sr * 0.45);
+    const int n = (int) (sr * len);
     auto s = make (n);
     Noise nz (11);
     double ph = 0.0;
@@ -67,11 +67,11 @@ SampleRef kick (double sr, bool thin)
     hp2.set (1, 190, 0.707, sr);
     for (int i = 0; i < n; ++i)
     {
-        const double t = i / sr, f = 48.0 + 150.0 * std::exp (-t * 35.0);
+        const double t = i / sr, f = endF + sweep * std::exp (-t * 35.0);
         ph += 2 * kPi * f / sr;
-        float y = (float) (std::sin (ph) * std::exp (-t * 6.5));
+        float y = (float) (std::sin (ph) * std::exp (-t * decay));
         if (t < 0.004) y += nz.next() * 0.5f * (float) (1.0 - t / 0.004);
-        y = std::tanh (1.6f * y);
+        y = std::tanh ((float) drive * y);
         if (thin) y = hp2.p (hp1.p (y));
         s->l[(size_t) i] = s->r[(size_t) i] = y;
     }
@@ -244,6 +244,9 @@ void Sounds::build (double sampleRate, double bpm, double revCrashBeats)
     auto set = [&] (Role r, SampleRef x) { s[(size_t) r] = std::move (x); };
     set (Role::Kick, kick (sr, false));
     set (Role::KickThin, kick (sr, true));
+    set (Role::KickSecondary, kick (sr, false, 54.0, 170.0, 8.0, 2.2, 0.4));    // a different, tighter kick
+    set (Role::KickThird, kick (sr, false, 46.0, 210.0, 5.5, 3.0, 0.5));        // harder, more driven
+    set (Role::KickRolling, kick (sr, false, 62.0, 120.0, 18.0, 1.8, 0.18));    // short rolling hits
     set (Role::Snare, noiseShot (sr, 0.3, 2, 3200, 0.8, 14.0, 0.0, 3, 190.0, 0.9, 25.0));
     set (Role::GhostSnare, noiseShot (sr, 0.22, 2, 3600, 0.8, 20.0, 0.0, 4, 200.0, 0.6, 30.0));
     set (Role::Clap, clap (sr));

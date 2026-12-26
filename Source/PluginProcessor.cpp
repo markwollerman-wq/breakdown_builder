@@ -154,7 +154,7 @@ void BbProcessor::rebuildEvents()
         e.key = key;
         e.smp = soundFor (skey, role, n.len);
         e.rate = std::pow (2.0, (n.note - base) / 12.0);
-        e.gain = (float) std::pow (n.vel / 127.0, 1.5) * (role == bb::Role::Kick ? 0.85f : 0.7f);
+        e.gain = (float) std::pow (n.vel / 127.0, 1.5) * (bb::isKickRole (role) ? 0.85f : 0.7f);
         e.group = (role == bb::Role::ClosedHat || role == bb::Role::OpenHat) ? 1 : 0;
         e.chokes = role == bb::Role::ClosedHat;
         return e;
@@ -676,6 +676,12 @@ juce::File BbProcessor::laneMidiForDrag (int lane)
         // a breakdown clip covers only the breakdown, so it drops into the gap the drop clips leave, on the same tracks
         for (auto& n : bb::generateBox (song, idx, opt)) if (n.lane == lane) notes.push_back (n);
         laneName = bb::breakLaneName (lane);
+        if (lane == bb::BK_Kick)
+        {
+            // breakdown kicks belong to the kick of the drop that comes next
+            const auto kr = bb::breakKickRole (song, idx);
+            for (auto& dl : song.dropLanes) if (dl.role == kr) { laneName = dl.name; for (auto& n : notes) n.note = dl.note + (n.note - bb::kBaseNote); break; }
+        }
         name = juce::String (bb::typeName (b.type)) + " bar" + juce::String (b.start + 1) + " " + laneName;
         length = b.len * 4.0 + (b.geti ("crashDrop") == 1 ? 1.0 : 0.0);
     }
@@ -704,7 +710,7 @@ juce::File BbProcessor::allLanesMidiForDrag()
         sendChangeMessage();
         return f;
     }
-    tracks = unifiedTracks ({}, bb::generateBox (song, idx, opt));
+    tracks = unifiedTracks ({}, bb::generateBox (song, idx, opt), idx);
     auto f = writeMidi (juce::String (bb::typeName (b.type)) + " bar" + juce::String (b.start + 1) + " AllLanes", tracks,
                         b.len * 4.0 + (b.geti ("crashDrop") == 1 ? 1.0 : 0.0), true);
     status = "All lanes of this breakdown (" + juce::String ((int) tracks.size()) + " tracks, same order as the drops): drop at bar " + juce::String (song.songStartBar + b.start)
@@ -725,13 +731,28 @@ juce::File BbProcessor::allBreaksMidiForDrag()
     return f;
 }
 
-std::vector<std::pair<juce::String, std::vector<bb::Note>>> BbProcessor::unifiedTracks (const std::vector<bb::Note>& dropNotes, const std::vector<bb::Note>& breakNotes) const
+bb::Role BbProcessor::kickRoleForBreakNote (int breakBox, double beat) const
+{
+    if (breakBox >= 0) return bb::breakKickRole (song, breakBox);
+    // whole-song breakdown notes: find the breakdown this beat sits in
+    for (int i = 0; i < (int) song.boxes.size(); ++i)
+    {
+        const auto& b = song.boxes[(size_t) i];
+        if (beat >= b.start * 4.0 - 0.01 && beat < (b.start + b.len) * 4.0 + 1.0 && ! bb::isDropType (b.type)) return bb::breakKickRole (song, i);
+    }
+    return bb::Role::Kick;
+}
+
+std::vector<std::pair<juce::String, std::vector<bb::Note>>> BbProcessor::unifiedTracks (const std::vector<bb::Note>& dropNotes, const std::vector<bb::Note>& breakNotes, int breakBox) const
 {
     // one track per enabled drop lane (the kick always), in the lane manager's order; Kick Thin right after the kick;
     // then breakdown sounds with no drop lane (risers and so on). Kick matches kick, snare matches snare.
     std::vector<std::pair<juce::String, std::vector<bb::Note>>> tracks;
     std::map<int, int> breakToTrack;   // breakdown lane -> track
     std::map<int, int> dropToTrack;    // drop lane index -> track
+    std::map<int, int> kickRoleTrack;  // kick role -> track (breakdown kicks follow the next drop's kick)
+    std::vector<int> enabledIdx;
+    for (int i = 0; i < (int) song.dropLanes.size(); ++i) if (song.dropLanes[(size_t) i].enabled) enabledIdx.push_back (i);
     auto breakLaneForRole = [] (bb::Role r)
     {
         for (int l = 0; l < bb::kNumBreakLanes; ++l) if (bb::breakLaneRole (l) == r) return l;
@@ -744,8 +765,12 @@ std::vector<std::pair<juce::String, std::vector<bb::Note>>> BbProcessor::unified
         dropToTrack[i] = (int) tracks.size();
         const int bl = breakLaneForRole (dl.role);
         if (bl >= 0 && ! breakToTrack.count (bl)) breakToTrack[bl] = (int) tracks.size();
+        if (bb::isKickRole (dl.role)) kickRoleTrack[(int) dl.role] = (int) tracks.size();
         tracks.push_back ({ juce::String (dl.name), {} });
-        if (dl.role == bb::Role::Kick && ! breakToTrack.count (bb::BK_KickThin))
+        // Kick Thin goes right after the block of kick lanes
+        const auto pos = std::find (enabledIdx.begin(), enabledIdx.end(), i);
+        const bool lastKick = pos + 1 == enabledIdx.end() || ! bb::isKickRole (song.dropLanes[(size_t) *(pos + 1)].role);
+        if (bb::isKickRole (dl.role) && lastKick && ! breakToTrack.count (bb::BK_KickThin))
         {
             breakToTrack[bb::BK_KickThin] = (int) tracks.size();
             tracks.push_back ({ juce::String (bb::breakLaneName (bb::BK_KickThin)), {} });
@@ -761,7 +786,12 @@ std::vector<std::pair<juce::String, std::vector<bb::Note>>> BbProcessor::unified
         if (dropToTrack.count (n.lane)) tracks[(size_t) dropToTrack[n.lane]].second.push_back (n);
     for (auto n : breakNotes)
     {
-        const int t = breakToTrack[n.lane];
+        int t = breakToTrack[n.lane];
+        if (n.lane == bb::BK_Kick)
+        {
+            const auto kr = kickRoleForBreakNote (breakBox, n.beat);
+            if (kickRoleTrack.count ((int) kr)) t = kickRoleTrack[(int) kr];
+        }
         // a breakdown note on a drop lane's track uses that lane's MIDI note (keeping tom and roll pitch moves)
         for (auto& kv : dropToTrack)
             if (kv.second == t) { n.note = juce::jlimit (0, 127, song.dropLanes[(size_t) kv.first].note + (n.note - bb::kBaseNote)); break; }
@@ -867,6 +897,7 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     }
     st.appendChild (boxes, nullptr);
     juce::ValueTree lanes ("Lanes");
+    lanes.setProperty ("kickLanes", 1, nullptr);   // v1.3 kick lanes are in this list
     for (auto& l : song.dropLanes)
     {
         juce::ValueTree x ("Lane");
@@ -965,6 +996,7 @@ void BbProcessor::setStateInformation (const void* data, int size)
             l.enabled = x.getProperty ("enabled", true);
             s.dropLanes.push_back (l);
         }
+        if (! lanes.hasProperty ("kickLanes")) bb::ensureKickLanes (s.dropLanes);   // saved before v1.3
     }
     for (auto x : st.getChildWithName ("Shapes")) s.shapes.push_back ({ x.getProperty ("name").toString().toStdString(), x.getProperty ("bars").toString().toStdString() });
     bb::normalise (s);

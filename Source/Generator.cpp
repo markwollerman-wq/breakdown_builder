@@ -493,6 +493,7 @@ struct Tier { int tier; double thr; };
 Tier tierFor (Role r, int style)
 {
     const bool ind = style == 1, groove = style == 2, schranz = style == 3;
+    if (isKickRole (r)) return { 0, 0.0 };
     switch ((int) r)
     {
         case (int) Role::Kick:       return { 0, 0.0 };
@@ -600,8 +601,24 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
         const DropLane& lane = song.dropLanes[li];
         if (! lane.enabled) continue;
         const Role r = lane.role;
-        if (r == Role::Kick && ! c.scratch) continue;   // a learned track already has its kick
         const int L = (int) li;
+        if (isKickRole (r))
+        {
+            // the section's Kick choice picks the lane: Primary, Secondary, or Rolling (Kick Third + the rolling hits)
+            const int sel = b.geti ("kick");
+            const bool active = (sel == 0 && r == Role::Kick) || (sel == 1 && r == Role::KickSecondary) || (sel == 2 && (r == Role::KickThird || r == Role::KickRolling));
+            if (! active) continue;
+            if (r == Role::KickRolling)
+            {
+                const auto steps = rollingSteps (b.geti ("rollPattern"));
+                for (int bar = 0; bar < b.len; ++bar)
+                    for (auto& st : steps) o.add (L, bar * 4.0 + st.first * 0.25, st.second, 0.25, lane.note);
+                continue;
+            }
+            for (int bar = 0; bar < b.len; ++bar)
+                for (int k = 0; k < 4; ++k) o.add (L, bar * 4.0 + k, 120, 0.25, lane.note);
+            continue;
+        }
         Rng lr (mix32 (b.seed, (uint32_t) lane.uid * 7u + 3u));
         const int note = lane.note;
         const Tier t = tierFor (r, style);
@@ -757,7 +774,7 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
         if (r == Role::Crash || r == Role::Impact) continue;
         const double frac = n.beat - std::floor (n.beat);
         if (swing > 0 && (std::abs (frac - 0.25) < 1e-6 || std::abs (frac - 0.75) < 1e-6)) n.beat += swing * 0.25 * 0.66;
-        if (hum > 0 && r != Role::Kick)
+        if (hum > 0 && ! isKickRole (r))
         {
             if (isStd (n.lane))
             {
@@ -780,8 +797,22 @@ void genMixCheck (Out& o, const Song& song, const Box& b)
     for (size_t li = 0; li < song.dropLanes.size(); ++li)
     {
         const DropLane& lane = song.dropLanes[li];
-        if (! lane.enabled) continue;   // the kick is written here even for a learned track
+        if (! lane.enabled) continue;
         const Role r = lane.role;
+        if (isKickRole (r))
+        {
+            // the kicks take turns, 2 bars each: Primary, Secondary, Third + Rolling
+            const auto roll = rollingSteps (b.geti ("rollPattern"));
+            for (int bar = 0; bar < b.len; ++bar)
+            {
+                const int turn = (bar / 2) % 3;
+                const bool on = (turn == 0 && r == Role::Kick) || (turn == 1 && r == Role::KickSecondary) || (turn == 2 && (r == Role::KickThird || r == Role::KickRolling));
+                if (! on) continue;
+                if (r == Role::KickRolling) for (auto& st : roll) o.add ((int) li, bar * 4.0 + st.first * 0.25, st.second, 0.25, lane.note);
+                else for (int k = 0; k < 4; ++k) o.add ((int) li, bar * 4.0 + k, 120, 0.25, lane.note);
+            }
+            continue;
+        }
         const bool std = variation <= 0.0 || b.standard.count (lane.uid) > 0;
         const bool marker = r == Role::Crash || r == Role::Impact || r == Role::Toms || r == Role::Riser || r == Role::RevCrash || r == Role::Downlifter
                             || r == Role::Stab || r == Role::MetalHit || r == Role::KickThin;
@@ -823,7 +854,7 @@ void genMixCheck (Out& o, const Song& song, const Box& b)
         if (r == Role::Crash || r == Role::Impact) continue;
         const double frac = n.beat - std::floor (n.beat);
         if (swing > 0 && (std::abs (frac - 0.25) < 1e-6 || std::abs (frac - 0.75) < 1e-6)) n.beat += swing * 0.25 * 0.66;
-        if (hum > 0 && r != Role::Kick) n.vel = std::clamp (n.vel + (int) std::lround ((rng.uni() - 0.5) * 2.0 * hum * 14.0), 1, 127);
+        if (hum > 0 && ! isKickRole (r)) n.vel = std::clamp (n.vel + (int) std::lround ((rng.uni() - 0.5) * 2.0 * hum * 14.0), 1, 127);
     }
 }
 
@@ -1062,6 +1093,32 @@ bool isLaneMuted (const Song& song, int boxIndex, int lane)
     if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return false;
     const Box& b = song.boxes[(size_t) boxIndex];
     return b.muted.count (laneKey (song, b, lane)) > 0;
+}
+
+std::vector<std::pair<int, int>> rollingSteps (int pattern)
+{
+    std::vector<std::pair<int, int>> s;
+    switch (pattern)
+    {
+        case 1: for (int b = 0; b < 4; ++b) s.push_back ({ b * 4 + 3, 104 }); break;                                       // classic: just before each beat
+        case 2: for (int b = 0; b < 4; ++b) { s.push_back ({ b * 4 + 2, 86 }); s.push_back ({ b * 4 + 3, 104 }); } break;   // gallop
+        case 3: for (int b = 0; b < 4; ++b) s.push_back ({ b * 4 + 2, 100 }); break;                                       // off-beat
+        default: for (int b = 0; b < 4; ++b) { s.push_back ({ b * 4 + 1, 72 }); s.push_back ({ b * 4 + 2, 86 }); s.push_back ({ b * 4 + 3, 100 }); } break;
+    }
+    return s;
+}
+
+Role breakKickRole (const Song& song, int boxIndex)
+{
+    for (int i = boxIndex + 1; i < (int) song.boxes.size(); ++i)
+    {
+        const Box& b = song.boxes[(size_t) i];
+        if (! isDropType (b.type)) continue;
+        if (b.type == BoxType::MixCheck) break;
+        const int sel = b.geti ("kick");
+        return sel == 1 ? Role::KickSecondary : sel == 2 ? Role::KickThird : Role::Kick;
+    }
+    return Role::Kick;
 }
 
 bool isLaneStandard (const Song& song, int boxIndex, int lane)

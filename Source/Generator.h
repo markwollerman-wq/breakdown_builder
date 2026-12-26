@@ -34,6 +34,10 @@ bool isLaneMuted (const Song&, int boxIndex, int lane);
 void setLaneMuted (Song&, int boxIndex, int lane, bool muted);
 // standard grooves for drop lanes (clap on 2 and 4 and so on): the dice leaves them alone
 bool isLaneStandard (const Song&, int boxIndex, int lane);
+// which kick a breakdown's kicks belong to: the kick of the drop that comes next (Kick, KickSecondary or KickThird)
+Role breakKickRole (const Song&, int boxIndex);
+// the rolling hits between the beats, in 16ths: 0 all 16ths between, 1 classic, 2 gallop, 3 off-beat
+std::vector<std::pair<int, int>> rollingSteps (int pattern);   // (16th step, velocity)
 void setLaneStandard (Song&, int boxIndex, int lane, bool on);
 void setLaneStandardEverywhere (Song&, int lane, bool on);   // every drop-type box
 } // namespace bb

@@ -478,7 +478,7 @@ void LaneGrid::rebuild()
                 for (int i = 0; i < (int) proc.song.dropLanes.size(); ++i)
                 {
                     const auto& l = proc.song.dropLanes[(size_t) i];
-                    if (! l.enabled || (l.role == bb::Role::Kick && ! proc.song.scratch() && b.type != bb::BoxType::MixCheck)) continue;
+                    if (! l.enabled) continue;
                     rows.push_back ({ i, juce::String (l.name), BbProcessor::dropKey (l.uid), BbProcessor::laneKeyDrop (l.uid), {}, {}, {}, {}, {} });
                 }
             }

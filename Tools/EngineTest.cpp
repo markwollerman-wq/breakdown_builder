@@ -93,7 +93,32 @@ int main (int argc, char** argv)
             for (auto& n : v) lanes.insert (n.lane);
             int enabled = 0;
             for (auto& l : song.dropLanes) enabled += l.enabled;
-            CHECK ((int) lanes.size() == enabled && countLane (v, 0) == 32, "mix check plays all %d lanes (%zu), kick on every beat (%d)", enabled, lanes.size(), countLane (v, 0));
+            CHECK ((int) lanes.size() == enabled && countLane (v, 0) == 16, "mix check plays all %d lanes (%zu), Kick Primary in bars 1-2 and 7-8 (%d)", enabled, lanes.size(), countLane (v, 0));
+            // the kicks take turns, 2 bars each, never two on the same bar
+            int laneOf[4] = { -1, -1, -1, -1 };
+            for (size_t i = 0; i < song.dropLanes.size(); ++i)
+            {
+                const Role r = song.dropLanes[i].role;
+                if (r == Role::Kick) laneOf[0] = (int) i;
+                if (r == Role::KickSecondary) laneOf[1] = (int) i;
+                if (r == Role::KickThird) laneOf[2] = (int) i;
+                if (r == Role::KickRolling) laneOf[3] = (int) i;
+            }
+            bool clash = false;
+            for (int bar = 0; bar < 8; ++bar)
+            {
+                int on = 0;
+                for (int k = 0; k < 3; ++k)
+                {
+                    bool any = false;
+                    for (auto& n : v) any = any || (n.lane == laneOf[k] && (int) (n.beat / 4.0) == bar);
+                    on += any;
+                }
+                clash = clash || on != 1;
+            }
+            CHECK (laneOf[1] == 1 && laneOf[2] == 2 && laneOf[3] == 3, "kick lanes sit together at the top (%d %d %d)", laneOf[1], laneOf[2], laneOf[3]);
+            CHECK (! clash && countLane (v, laneOf[1]) == 8 && countLane (v, laneOf[2]) == 8 && countLane (v, laneOf[3]) == 2 * 4 * 3,
+                   "mix check: the kicks take turns 2 bars each (%d %d %d)", countLane (v, laneOf[1]), countLane (v, laneOf[2]), countLane (v, laneOf[3]));
         }
         if (argc > 3)
         {
@@ -358,7 +383,37 @@ int main (int argc, char** argv)
         // learned mode: no kick lane in drops
         Song ls = s;
         ls.mode = Mode::File;
-        CHECK (countLane (generateBox (ls, main), 0) == 0, "learned track: no kick written in drops");
+        {
+            // kick selector per section, learned tracks too
+            Box& mb = ls.boxes[(size_t) main];
+            const int len = mb.len;
+            auto cnt = [&] (Role r) { int li = -1; for (size_t i = 0; i < ls.dropLanes.size(); ++i) if (ls.dropLanes[i].role == r) li = (int) i; return countLane (generateBox (ls, main), li); };
+            mb.set ("kick", 0);
+            CHECK (cnt (Role::Kick) == len * 4 && cnt (Role::KickSecondary) == 0 && cnt (Role::KickThird) == 0 && cnt (Role::KickRolling) == 0,
+                   "learned track, Kick = Primary: 4/4 on Kick Primary only (%d)", cnt (Role::Kick));
+            mb.set ("kick", 1);
+            CHECK (cnt (Role::Kick) == 0 && cnt (Role::KickSecondary) == len * 4 && cnt (Role::KickThird) == 0 && cnt (Role::KickRolling) == 0,
+                   "Kick = Secondary: Kick Secondary 4/4, Primary silent");
+            mb.set ("kick", 2);
+            CHECK (cnt (Role::Kick) == 0 && cnt (Role::KickSecondary) == 0 && cnt (Role::KickThird) == len * 4 && cnt (Role::KickRolling) == len * 12,
+                   "Kick = Rolling: Kick Third 4/4 + 16th rolling hits, Primary and Secondary silent (%d)", cnt (Role::KickRolling));
+            mb.set ("rollPattern", 1);
+            CHECK (cnt (Role::KickRolling) == len * 4, "Rolling Pattern Classic: one hit before each beat");
+            mb.set ("rollPattern", 0);
+            // a breakdown's kicks follow the next drop's kick
+            int brk = -1;
+            for (int i = main - 1; i >= 0; --i) if (! isDropType (ls.boxes[(size_t) i].type)) { brk = i; break; }
+            CHECK (brk >= 0 && breakKickRole (ls, brk) == Role::KickThird, "breakdown kicks go on the next drop's kick (Third)");
+            mb.set ("kick", 0);
+            CHECK (breakKickRole (ls, brk) == Role::Kick, "and back on Kick Primary");
+            // older saved lane lists get the new kick lanes
+            std::vector<DropLane> old;
+            for (auto& l : defaultDropLanes()) if (! isKickRole (l.role) || l.role == Role::Kick) old.push_back (l);
+            old[0].name = "Kick";
+            ensureKickLanes (old);
+            CHECK (old.size() == defaultDropLanes().size() && old[0].name == "Kick Primary" && old[1].role == Role::KickSecondary && old[3].role == Role::KickRolling,
+                   "older lane lists get the new kick lanes");
+        }
     }
 
     // ================================================================ sounds and round trip

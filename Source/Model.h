@@ -40,7 +40,9 @@ BoxType breakTypeForLength (int bars);   // 1-3 Small mini, 4-6 Mini, 7-12 Fille
 
 // ---------------------------------------------------------------- sound roles and lanes
 enum class Role { Kick, KickThin, Snare, Clap, Toms, ClosedHat, OpenHat, Ride, GhostSnare, Rim, Shaker, Conga, Cowbell,
-                  Tambourine, MetalHit, Crash, Impact, Stab, Riser, RevCrash, Downlifter, Count };
+                  Tambourine, MetalHit, Crash, Impact, Stab, Riser, RevCrash, Downlifter,
+                  KickSecondary, KickThird, KickRolling, Count };
+inline bool isKickRole (Role r) { return r == Role::Kick || r == Role::KickSecondary || r == Role::KickThird || r == Role::KickRolling; }
 const char* roleName (Role);
 const char* roleId (Role);
 Role roleFromId (const std::string&);
@@ -60,6 +62,7 @@ struct DropLane
     bool enabled = true;
 };
 std::vector<DropLane> defaultDropLanes();
+void ensureKickLanes (std::vector<DropLane>&);   // adds Kick Secondary / Third / Rolling to lanes saved before v1.3
 constexpr int kBaseNote = 60;
 
 struct Note
