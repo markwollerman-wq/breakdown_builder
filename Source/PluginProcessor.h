@@ -66,6 +66,9 @@ public:
     juce::File allLanesMidiForDrag();                     // every lane in one multi-track file (box, or whole song for drops)
     juce::File allBreaksMidiForDrag();                    // every breakdown in the song, one track per lane
     static juce::File woller();
+    // Live skips MIDI tracks with no notes, which shifts every lane below. Empty lanes get a keep-alive so they always arrive:
+    // 0 = a silent controller message (CC 20, does nothing), 1 = one tiny note (lowest key, velocity 1, 1 tick)
+    int keepAliveMode = 0;
 
     // ---- lane samples (key "brk:<lane>" or "drp:<uid>")
     bool loadLaneSample (const juce::String& key, const juce::File&, juce::String& error);

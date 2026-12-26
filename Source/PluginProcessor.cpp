@@ -621,6 +621,17 @@ juce::File BbProcessor::writeMidi (const juce::String& name, const std::vector<s
         {
             juce::MidiMessageSequence seq;
             seq.addEvent (juce::MidiMessage::textMetaEvent (3, tr.first), 0.0);
+            if (tr.second.empty())
+            {
+                // keep-alive: Live drops tracks without content, so give an empty lane something that makes no sound
+                if (keepAliveMode == 1)
+                {
+                    seq.addEvent (juce::MidiMessage::noteOn (1, 0, (juce::uint8) 1), 0.0);
+                    seq.addEvent (juce::MidiMessage::noteOff (1, 0), 1.0);
+                    seq.updateMatchedPairs();
+                }
+                else seq.addEvent (juce::MidiMessage::controllerEvent (1, 20, 0), 0.0);
+            }
             addNotes (seq, tr.second);
             seq.addEvent (juce::MidiMessage::endOfTrack(), juce::jmax (endTick, seq.getEndTime()));
             mf.addTrack (seq);
@@ -823,6 +834,7 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     st.setProperty ("firstBeat", trackFirstBeatSec, nullptr);
     st.setProperty ("loop", looping.load(), nullptr);
     st.setProperty ("trackUnder", trackUnder.load(), nullptr);
+    st.setProperty ("keepAlive", keepAliveMode, nullptr);
     juce::ValueTree boxes ("Boxes");
     for (auto& b : song.boxes)
     {
@@ -963,6 +975,7 @@ void BbProcessor::setStateInformation (const void* data, int size)
     trackFirstBeatSec = st.getProperty ("firstBeat", 0.0);
     looping = (bool) st.getProperty ("loop", true);
     trackUnder = (bool) st.getProperty ("trackUnder", false);
+    keepAliveMode = juce::jlimit (0, 1, (int) st.getProperty ("keepAlive", 0));
     {
         const juce::ScopedLock sl (sampleLock);
         laneSamples.clear();

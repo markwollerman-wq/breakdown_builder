@@ -182,6 +182,8 @@ private:
     // bottom
     juce::TextButton previewBtn { "PREVIEW BOX" }, loopBtn { "LOOP" }, underBtn { "TRACK UNDER" }, syncBtn { "PLAY WITH ABLETON" }, lanesBtn { "LANES" };
     DragOut dragAll, dragBreaks;
+    juce::Label keepLbl;
+    juce::ComboBox keepBox;
     juce::Label status;
     bool updating = false;
 

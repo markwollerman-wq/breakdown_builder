@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.1.2", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.2.0", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -153,6 +153,39 @@ int main (int argc, char** argv)
             if (nm == "Snare") snareNotes = countNoteOns (*ma->getTrack (t));
         }
         check (kickNotes == genKick && snareNotes == snare, "breakdown kick on the Kick track, snare on the Snare track");
+        // every track has content, so Live can't skip any: empty lanes get a silent controller message
+        int emptyTracks = 0, keepAlive = 0, stray = 0;
+        for (int t = 1; ma && t < ma->getNumTracks(); ++t)
+        {
+            const auto& seq = *ma->getTrack (t);
+            if (countNoteOns (seq) > 0) continue;
+            ++emptyTracks;
+            for (int i = 0; i < seq.getNumEvents(); ++i)
+            {
+                const auto& m = seq.getEventPointer (i)->message;
+                if (m.isController() && m.getControllerNumber() == 20 && m.getControllerValue() == 0 && m.getTimeStamp() == 0.0) ++keepAlive;
+                else if (! m.isMetaEvent()) ++stray;
+            }
+        }
+        check (emptyTracks > 0 && keepAlive == emptyTracks && stray == 0, "every empty lane has a silent keep-alive (" + juce::String (keepAlive) + " of " + juce::String (emptyTracks) + ")");
+        p.keepAliveMode = 1;
+        auto ft = p.allLanesMidiForDrag();
+        auto mt = readMidi (ft);
+        int tiny = 0, emptyNow = 0;
+        for (int t = 1; mt && t < mt->getNumTracks(); ++t)
+        {
+            const auto& seq = *mt->getTrack (t);
+            bool realNote = false, tinyNote = false;
+            for (int i = 0; i < seq.getNumEvents(); ++i)
+            {
+                const auto& m = seq.getEventPointer (i)->message;
+                if (! m.isNoteOn()) continue;
+                if (m.getNoteNumber() == 0 && m.getVelocity() == 1) tinyNote = true; else realNote = true;
+            }
+            if (! realNote) { ++emptyNow; tiny += tinyNote; }
+        }
+        check (tiny == emptyNow && tiny == emptyTracks, "tiny-note option: one near-silent note on each empty lane (" + juce::String (tiny) + ")");
+        p.keepAliveMode = 0;
         // a drop: whole-song clip, drops only
         const int drop = p.song.boxAtBar (100);
         p.selectedUid = p.song.boxes[(size_t) drop].uid;
@@ -311,6 +344,7 @@ int main (int argc, char** argv)
         check (p2.song.boxes[(size_t) p2.song.boxAtBar (100)].standard == p.song.boxes[(size_t) p.song.boxAtBar (100)].standard
                && ! p2.song.boxes[(size_t) p2.song.boxAtBar (100)].standard.empty(), "STD lanes restored");
         check (p2.hasTrackAudio(), "track audio reloaded from its file for previews");
+        check (p2.keepAliveMode == p.keepAliveMode, "empty-lane setting restored");
     }
 
     std::cout << "Learn live while Ableton plays" << std::endl;

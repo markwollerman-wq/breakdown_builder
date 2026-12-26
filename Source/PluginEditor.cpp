@@ -953,6 +953,17 @@ BbEditor::BbEditor (BbProcessor& p)
     status.setFont (wfont (12.0f));
     status.setColour (juce::Label::textColourId, grey);
     addAndMakeVisible (status);
+    keepLbl.setText ("Empty lanes:", juce::dontSendNotification);
+    keepLbl.setFont (wfont (11.0f, true));
+    keepLbl.setColour (juce::Label::textColourId, grey);
+    keepLbl.setJustificationType (juce::Justification::centredRight);
+    keepBox.addItem ("Silent message", 1);
+    keepBox.addItem ("Tiny note", 2);
+    keepBox.setTooltip ("Ableton skips empty lanes when you drag in all lanes, which shifts the rest. Empty lanes get a keep-alive so every lane lands on its own track. "
+                        "Silent message: no sound, empty clips. If lanes still shift, choose Tiny note (one near-silent note on the lowest key)");
+    keepBox.onChange = [this] { proc.keepAliveMode = keepBox.getSelectedId() - 1; setStatus (keepBox.getSelectedId() == 1 ? "Empty lanes get a silent message" : "Empty lanes get a tiny note"); };
+    addAndMakeVisible (keepLbl);
+    addAndMakeVisible (keepBox);
 
     setSize (W, H);   // last: resized() needs every component
     proc.addChangeListener (this);
@@ -1048,7 +1059,9 @@ void BbEditor::resized()
     dragAll.setBounds (x, y, 190, h); x += 196;
     dragBreaks.setBounds (x, y, 190, h); x += 196;
     lanesBtn.setBounds (W - 14 - 110, y, 110, h);
-    status.setBounds (14, 816, W - 28, 36);
+    status.setBounds (14, 816, W - 28 - 280, 36);
+    keepLbl.setBounds (W - 14 - 270, 822, 100, 24);
+    keepBox.setBounds (W - 14 - 166, 821, 166, 26);
 }
 
 void BbEditor::layoutPanel()
@@ -1320,6 +1333,7 @@ void BbEditor::refreshButtons()
     dragAll.repaint();
     dragBreaks.repaint();
     startBar.setValue (proc.song.songStartBar, juce::dontSendNotification);
+    keepBox.setSelectedId (proc.keepAliveMode + 1, juce::dontSendNotification);
     const bool showStart = proc.song.mode != bb::Mode::None;
     startBar.setVisible (showStart);
     startBarLbl.setVisible (showStart);
