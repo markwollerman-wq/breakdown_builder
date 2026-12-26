@@ -916,6 +916,24 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
             lk.setProperty ("notes", notesToString (kv.second), nullptr);
             x.appendChild (lk, nullptr);
         }
+        for (auto& kv : b.laneSets)
+        {
+            const auto& l = kv.second;
+            juce::ValueTree ls ("LaneSet");
+            ls.setProperty ("key", kv.first, nullptr);
+            ls.setProperty ("e", l.energy, nullptr);
+            ls.setProperty ("v", l.variation, nullptr);
+            ls.setProperty ("d", l.density, nullptr);
+            ls.setProperty ("l", l.level, nullptr);
+            ls.setProperty ("p", l.pitch, nullptr);
+            ls.setProperty ("in", l.entry, nullptr);
+            ls.setProperty ("seed", juce::String ((juce::int64) l.seed), nullptr);
+            juce::StringArray histTxt;
+            for (auto hv : l.hist) histTxt.add (juce::String ((juce::int64) hv));
+            ls.setProperty ("hist", histTxt.joinIntoString (","), nullptr);
+            ls.setProperty ("hp", l.histPos, nullptr);
+            x.appendChild (ls, nullptr);
+        }
         boxes.appendChild (x, nullptr);
     }
     st.appendChild (boxes, nullptr);
@@ -1003,6 +1021,20 @@ void BbProcessor::setStateInformation (const void* data, int size)
             {
                 const int key = lk.getProperty ("key");
                 b.locked[key] = notesFromString (lk.getProperty ("notes").toString(), key);
+            }
+            else if (lk.hasType ("LaneSet"))
+            {
+                bb::LaneSet l;
+                l.energy = lk.getProperty ("e", -1);
+                l.variation = lk.getProperty ("v", -1);
+                l.density = lk.getProperty ("d", 100);
+                l.level = lk.getProperty ("l", 100);
+                l.pitch = lk.getProperty ("p", 0);
+                l.entry = lk.getProperty ("in", 0);
+                l.seed = (uint32_t) lk.getProperty ("seed").toString().getLargeIntValue();
+                for (auto& t : juce::StringArray::fromTokens (lk.getProperty ("hist").toString(), ",", "")) if (t.isNotEmpty()) l.hist.push_back ((uint32_t) t.getLargeIntValue());
+                l.histPos = juce::jlimit (0, juce::jmax (0, (int) l.hist.size() - 1), (int) lk.getProperty ("hp", 0));
+                b.laneSets[(int) lk.getProperty ("key")] = l;
             }
         s.boxes.push_back (b);
     }

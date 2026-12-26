@@ -101,6 +101,30 @@ private:
     static constexpr int nameW = 300, headerH = 20;
 };
 
+// the lane panel: one lane's own settings in the selected box
+class LanePanel : public juce::Component
+{
+public:
+    LanePanel (BbEditor& e, BbProcessor& p);
+    void refresh();
+    void paint (juce::Graphics&) override;
+    void resized() override;
+private:
+    enum K { kEnergy, kVariation, kDensity, kLevel, kPitch, kNum };
+    void changed (int k, double v);
+    BbEditor& ed;
+    BbProcessor& proc;
+    juce::Label title;
+    juce::TextButton back { "<" }, dice { "DICE" }, fwd { ">" }, reset { "RESET" }, apply { "ALL DROPS" };
+    juce::Label diceLbl;
+    std::array<juce::Slider, kNum> knobs;
+    std::array<juce::Label, kNum> labels;
+    juce::Label entryLbl;
+    juce::ComboBox entry;
+    bool updating = false;
+    bool active = false;
+};
+
 class LaneManager : public juce::Component
 {
 public:
@@ -141,6 +165,10 @@ public:
     void showLaneManager (bool show);
     void deleteSelected();
     bool keyPressed (const juce::KeyPress&) override;
+    // the lane picked for the lane panel (a drop lane index or a breakdown lane), -1 = none
+    int selLane = -1;
+    bool selLaneDrop = false;
+    void selectLane (int lane, bool drop);
     woller::Look look;
 
 private:
@@ -177,6 +205,7 @@ private:
     std::vector<std::unique_ptr<juce::TextButton>> emptyBtns;
 
     LaneGrid lanes;
+    LanePanel lanePanel;
     LaneManager laneMgr;
 
     // bottom

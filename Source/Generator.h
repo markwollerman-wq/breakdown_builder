@@ -35,6 +35,12 @@ void setLaneMuted (Song&, int boxIndex, int lane, bool muted);
 // standard grooves for drop lanes (clap on 2 and 4 and so on): the dice leaves them alone
 bool isLaneStandard (const Song&, int boxIndex, int lane);
 bool isLaneIncluded (const Song&, int boxIndex, int lane);
+// the lane panel: one lane's own settings in a box
+const LaneSet* laneSetFor (const Song&, int boxIndex, int lane);   // nullptr = follows the box
+LaneSet& editLaneSet (Song&, int boxIndex, int lane);
+void resetLaneSet (Song&, int boxIndex, int lane);
+int applyLaneSetEverywhere (Song&, int boxIndex, int lane);   // copies the settings (not the dice) to every drop, or every breakdown; returns boxes changed
+void tidyLaneSets (Box&);                                      // drops entries back at default
 void setLaneIncluded (Song&, int boxIndex, int lane, bool on);
 void setLaneIncludedEverywhere (Song&, int lane, bool on);   // every drop box (not the mix check: it plays everything)
 // which optional lanes play in a drop box (the Dice lanes switch); empty set = the switch is off

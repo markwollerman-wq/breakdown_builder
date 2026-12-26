@@ -311,6 +311,37 @@ void initSeed (Box& b, uint32_t seed)
     b.histPos = 0;
 }
 
+bool hasParam (BoxType t, const std::string& key)
+{
+    for (auto& p : paramsFor (t)) if (p.key == key) return true;
+    return false;
+}
+
+void laneDiceNew (LaneSet& l, uint32_t salt)
+{
+    if (l.hist.empty()) l.hist = { l.seed };
+    l.hist.resize ((size_t) l.histPos + 1);
+    uint32_t n = mix32 (l.hist.back() + 0x9e37u, (uint32_t) l.hist.size() * 2654435761u + salt);
+    if (n == 0) n = 7;
+    l.hist.push_back (n);
+    l.histPos = (int) l.hist.size() - 1;
+    l.seed = n;
+}
+
+bool laneDiceBack (LaneSet& l)
+{
+    if (l.histPos <= 0 || l.hist.empty()) return false;
+    l.seed = l.hist[(size_t) --l.histPos];
+    return true;
+}
+
+bool laneDiceForward (LaneSet& l)
+{
+    if (l.histPos + 1 >= (int) l.hist.size()) return false;
+    l.seed = l.hist[(size_t) ++l.histPos];
+    return true;
+}
+
 void diceNew (Box& b)
 {
     if (b.hist.empty()) b.hist = { b.seed };

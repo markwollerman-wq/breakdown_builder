@@ -89,9 +89,28 @@ struct ParamDef
     std::string suffix;
 };
 const std::vector<ParamDef>& paramsFor (BoxType);
+bool hasParam (BoxType, const std::string& key);
 const ParamDef* findParam (BoxType, const std::string& key);
 
 // ---------------------------------------------------------------- a box on the timeline
+// one lane's own settings inside a box (the lane panel); missing or default = follow the box
+struct LaneSet
+{
+    int energy = -1;       // drops: own energy 0..100, -1 = follow the box
+    int variation = -1;    // own variation 0..100, -1 = follow the box
+    int density = 100;     // 50..150: thin out the weaker hits / add ghost 16ths
+    int level = 100;       // 50..150 velocity scale
+    int pitch = 0;         // -12..+12 semitones
+    int entry = 0;         // drops: 0 = auto, n = comes in at bar n of the box
+    uint32_t seed = 0;     // lane dice (0 = the box's own pattern)
+    std::vector<uint32_t> hist;
+    int histPos = 0;
+    bool isDefault() const { return energy < 0 && variation < 0 && density == 100 && level == 100 && pitch == 0 && entry == 0 && seed == 0; }
+};
+void laneDiceNew (LaneSet&, uint32_t salt);
+bool laneDiceBack (LaneSet&);
+bool laneDiceForward (LaneSet&);
+
 struct Box
 {
     int uid = 0;
@@ -107,6 +126,7 @@ struct Box
     std::set<int> include;             // drop lanes (by uid) ticked IN: they play in this box whatever the energy or tier
     std::set<int> standard;            // drop lanes (by uid) playing their standard groove: the dice leaves them alone
     std::map<int, std::vector<Note>> locked;   // lanes locked: their notes are kept as they are
+    std::map<int, LaneSet> laneSets;   // lane panel settings (drop lanes by uid, breakdown lanes by index)
 
     double get (const std::string& key) const;
     int geti (const std::string& key) const { return (int) std::lround (get (key)); }

@@ -471,6 +471,101 @@ int main (int argc, char** argv)
             CHECK (cowAlways, "Dice lanes never drops an IN lane");
             setLaneIncluded (ls, main, cow, false);
             mb.set ("diceLanes", 0);
+            {
+                // the lane panel
+                const int stab = laneIdx (Role::Stab), hat = laneIdx (Role::ClosedHat), clap = laneIdx (Role::Clap);
+                auto laneNotes = [&] (int lane) { std::vector<Note> r; for (auto& n : generateBox (ls, main)) if (n.lane == lane) r.push_back (n); return r; };
+                auto same = [] (const std::vector<Note>& a, const std::vector<Note>& b2)
+                {
+                    if (a.size() != b2.size()) return false;
+                    for (size_t i = 0; i < a.size(); ++i) if (std::abs (a[i].beat - b2[i].beat) > 1e-9 || a[i].vel != b2[i].vel || a[i].note != b2[i].note) return false;
+                    return true;
+                };
+                const auto hat0 = laneNotes (hat), clap0 = laneNotes (clap);
+                // lane dice: the hat changes, the clap stays exactly
+                auto& lh = editLaneSet (ls, main, hat);
+                bool changedOnce = false;
+                for (int k = 0; k < 4 && ! changedOnce; ++k) { laneDiceNew (lh, 3); changedOnce = ! same (laneNotes (hat), hat0); }
+                CHECK (changedOnce && same (laneNotes (clap), clap0), "lane dice changes only that lane");
+                const auto hatDiced = laneNotes (hat);
+                while (laneDiceBack (lh)) {}
+                CHECK (same (laneNotes (hat), hat0), "lane dice back to the box's own pattern");
+                laneDiceForward (lh);
+                CHECK (! lh.hist.empty() && lh.histPos == 1, "lane dice forward");
+                resetLaneSet (ls, main, hat);
+                // level and pitch
+                auto& lc = editLaneSet (ls, main, clap);
+                lc.level = 50; lc.pitch = -3;
+                const auto clapLP = laneNotes (clap);
+                bool lpOk = clapLP.size() == clap0.size();
+                for (size_t i = 0; lpOk && i < clapLP.size(); ++i) lpOk = clapLP[i].note == clap0[i].note - 3 && std::abs (clapLP[i].vel - (int) std::lround (clap0[i].vel * 0.5)) <= 1;
+                CHECK (lpOk, "Level 50%% and Pitch -3 on the clap");
+                lockLane (ls, main, clap);
+                lc.level = 100; lc.pitch = 0;
+                CHECK (same (laneNotes (clap), clap0), "a locked lane still follows level and pitch (stored before them)");
+                unlockLane (ls, main, clap);
+                // density
+                lc.density = 50;
+                const int thin = (int) laneNotes (clap).size();
+                lc.density = 150;
+                const auto dense = laneNotes (clap);
+                bool onGrid = true;
+                for (auto& n : dense)
+                {
+                    bool orig = false;
+                    for (auto& o0 : clap0) orig = orig || (std::abs (o0.beat - n.beat) < 1e-9 && o0.vel == n.vel);
+                    if (! orig) onGrid = onGrid && std::abs (n.beat * 4.0 - std::round (n.beat * 4.0)) < 1e-6 && n.vel <= 58;
+                }
+                CHECK (thin == (int) clap0.size() - (int) std::lround (clap0.size() * 0.5) && (int) dense.size() > (int) clap0.size() && onGrid,
+                       "Density 50%%: %d of %zu hits, 150%%: %zu on the 16ths", thin, clap0.size(), dense.size());
+                resetLaneSet (ls, main, clap);
+                // energy and comes in at
+                mb.set ("energyAuto", 1); mb.set ("energy", 30);
+                const int stabLow = (int) laneNotes (stab).size();
+                auto& lst = editLaneSet (ls, main, stab);
+                lst.energy = 100;
+                const int stabOwn = (int) laneNotes (stab).size();
+                CHECK (stabLow == 0 && stabOwn > 0 && same (laneNotes (clap), [&] { std::vector<Note> r; Song t = ls; resetLaneSet (t, main, stab); for (auto& n : generateBox (t, main)) if (n.lane == clap) r.push_back (n); return r; }()),
+                       "lane Energy 100%% brings the stab in at box energy 30%% (%d notes), the others stay", stabOwn);
+                lst.energy = -1;
+                lst.entry = 3;
+                const int cow = laneIdx (Role::Cowbell);
+                auto& lcw = editLaneSet (ls, main, cow);
+                lcw.entry = 3;
+                double firstCow = 1e9;
+                for (auto& n : laneNotes (cow)) firstCow = std::min (firstCow, n.beat);
+                CHECK (firstCow >= 8.0 - 1e-6 && firstCow < 12.0, "Comes In At bar 3 (first hit at beat %.2f)", firstCow);
+                // apply to every drop: settings copied, dice not
+                lcw.level = 70;
+                laneDiceNew (lcw, 9);
+                const int n = applyLaneSetEverywhere (ls, main, cow);
+                int copied = 0, diceCopied = 0;
+                for (int i = 0; i < (int) ls.boxes.size(); ++i)
+                    if (i != main && isDropType (ls.boxes[(size_t) i].type))
+                        if (auto* x = laneSetFor (ls, i, cow)) { copied += x->level == 70 && x->entry == std::min (3, ls.boxes[(size_t) i].len); diceCopied += x->seed != 0; }
+                CHECK (n > 5 && copied == n && diceCopied == 0, "ALL DROPS copies the settings to %d boxes, not the dice", n);
+                for (int i = 0; i < (int) ls.boxes.size(); ++i) resetLaneSet (ls, i, cow);
+                resetLaneSet (ls, main, stab);
+                tidyLaneSets (mb);
+                CHECK (mb.laneSets.empty(), "reset lanes leaves nothing behind");
+                mb.set ("energyAuto", 0);
+                // breakdown lanes: density, level, dice
+                int brk2 = -1;
+                for (int i = 0; i < (int) ls.boxes.size(); ++i) if (ls.boxes[(size_t) i].type == BoxType::Full) brk2 = i;
+                auto bn = [&] (int lane) { std::vector<Note> r; for (auto& x : generateBox (ls, brk2)) if (x.lane == lane) r.push_back (x); return r; };
+                const auto sn0 = bn (BK_Snare), cr0 = bn (BK_Crash);
+                auto& lsn = editLaneSet (ls, brk2, BK_Snare);
+                lsn.level = 60;
+                bool lvOk = bn (BK_Snare).size() == sn0.size() && ! sn0.empty();
+                CHECK (lvOk && bn (BK_Snare)[0].vel < sn0[0].vel && same (bn (BK_Crash), cr0), "breakdown lane: Level on the snare only");
+                lsn.density = 60;
+                CHECK ((int) bn (BK_Snare).size() < (int) sn0.size(), "breakdown lane: Density thins the snare roll");
+                const int bApplied = applyLaneSetEverywhere (ls, brk2, BK_Snare);
+                int breaks = 0;
+                for (auto& bx : ls.boxes) breaks += isBreak (bx.type);
+                CHECK (bApplied == breaks - 1, "ALL BREAKS reaches every other breakdown (%d)", bApplied);
+                for (int i = 0; i < (int) ls.boxes.size(); ++i) resetLaneSet (ls, i, BK_Snare);
+            }
             // older saved lane lists get the new kick lanes
             std::vector<DropLane> old;
             for (auto& l : defaultDropLanes()) if ((! isKickRole (l.role) && ! isBassRole (l.role)) || l.role == Role::Kick) old.push_back (l);

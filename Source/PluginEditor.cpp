@@ -621,7 +621,17 @@ void LaneGrid::paint (juce::Graphics& g)
         g.setColour (i % 2 ? panel2.withAlpha (0.5f) : bg.withAlpha (0.5f));
         g.fillRect (r);
         if (i == hoverRow) { g.setColour (red.withAlpha (0.25f)); g.fillRect (r); }
-        g.setColour (text);
+        const bool picked = ed.selLane == row.lane && ed.selLaneDrop == dropBox;
+        if (picked)
+        {
+            g.setColour (red.withAlpha (0.35f));
+            g.fillRect (r.withWidth (nameW));
+            g.setColour (red);
+            g.fillRect (r.getX(), r.getY(), 3, r.getHeight());
+        }
+        const auto* lset = bb::laneSetFor (proc.song, boxIndex, row.lane);
+        const bool custom = lset != nullptr && ! lset->isDefault();
+        g.setColour (custom ? red.brighter (0.5f) : text);
         g.setFont (wfont (juce::jmin (13.0f, (float) r.getHeight() * 0.48f), true));
         const auto smp = proc.laneSampleName (row.key);
         const int textW = nameW - 6 * (juce::jlimit (14, 24, r.getHeight() - 4) + 4) - 80;
@@ -633,7 +643,7 @@ void LaneGrid::paint (juce::Graphics& g)
             g.drawFittedText (smp, r.withWidth (textW).withTrimmedLeft (6).withTrimmedTop (r.getHeight() / 2 + 1), juce::Justification::topLeft, 1);
         }
         else
-            g.drawFittedText (row.name + (smp.isNotEmpty() ? " *" : ""), r.withWidth (textW).withTrimmedLeft (6), juce::Justification::centredLeft, 1);
+            g.drawFittedText (row.name + (smp.isNotEmpty() ? " *" : "") + (custom ? " " + juce::String::charToString ((juce::juce_wchar) 0x2022) : juce::String()), r.withWidth (textW).withTrimmedLeft (6), juce::Justification::centredLeft, 1);
         // bars
         g.setColour (line);
         for (int bar = 0; bar <= b.len; ++bar) g.drawVerticalLine ((int) bx (bar * 4.0), (float) r.getY(), (float) r.getBottom());
@@ -662,7 +672,12 @@ void LaneGrid::paint (juce::Graphics& g)
 void LaneGrid::mouseDown (const juce::MouseEvent& e)
 {
     const int i = rowAt (e.y);
-    if (i >= 0 && e.x < nameW - 190) laneMenu (i);
+    if (i < 0 || e.x >= nameW - 190) return;
+    if (e.mods.isPopupMenu()) { laneMenu (i); return; }
+    // click a lane name: pick it for the lane panel (click again to let go)
+    const int lane = rows[(size_t) i].lane;
+    if (ed.selLane == lane && ed.selLaneDrop == dropBox) ed.selectLane (-1, dropBox);
+    else ed.selectLane (lane, dropBox);
 }
 
 void LaneGrid::laneMenu (int i)
@@ -835,7 +850,7 @@ void LaneManager::resized()
 
 // ================================================================ editor
 BbEditor::BbEditor (BbProcessor& p)
-    : AudioProcessorEditor (&p), proc (p), timeline (*this, p), lanes (*this, p), laneMgr (*this, p),
+    : AudioProcessorEditor (&p), proc (p), timeline (*this, p), lanes (*this, p), lanePanel (*this, p), laneMgr (*this, p),
       dragAll ("DRAG ALL LANES", [this] { return proc.allLanesMidiForDrag(); }),
       dragBreaks ("DRAG ALL BREAKS", [this] { return proc.allBreaksMidiForDrag(); })
 {
@@ -938,7 +953,7 @@ BbEditor::BbEditor (BbProcessor& p)
         const int i = proc.selectedIndex();
         if (i < 0) return;
         auto& b = proc.song.boxes[(size_t) i];
-        b.s.clear(); b.muted.clear(); b.locked.clear(); b.standard.clear();
+        b.s.clear(); b.muted.clear(); b.locked.clear(); b.standard.clear(); b.include.clear(); b.laneSets.clear();
         edited (true);
     };
     shapeBtn.setTooltip ("Drop in a breakdown you like (a WAV of just the breakdown): its shape is learned and used on this box");
@@ -959,6 +974,7 @@ BbEditor::BbEditor (BbProcessor& p)
     addChildComponent (shapeBtn);
 
     addAndMakeVisible (lanes);
+    addAndMakeVisible (lanePanel);
     addChildComponent (laneMgr);
 
     previewBtn.setTooltip ("Play the selected box with the built-in sounds (or your samples)");
@@ -1137,20 +1153,21 @@ void BbEditor::layoutPanel()
         }
     if (anyKnob) cy = ky + 96 + 16;
     int col = 0;
-    const int cw = 204;
+    const int cw = 136;
     for (auto& c : ctls)
         if (c.box != nullptr)
         {
-            const int x = x0 + col * (cw + 12);
-            c.label->setBounds (x, cy, cw, 14);
-            c.box->setBounds (x, cy + 14, cw, 26);
-            if (++col == 2) { col = 0; cy += 44; }
+            const int x = x0 + col * (cw + 6);
+            c.label->setBounds (x, cy, cw, 13);
+            c.box->setBounds (x, cy + 13, cw, 24);
+            if (++col == 3) { col = 0; cy += 40; }
         }
     if (shapeBtn.isVisible())
     {
-        const int x = x0 + col * (cw + 12);
-        shapeBtn.setBounds (x, cy + 12, cw, 28);
+        const int x = x0 + col * (cw + 6);
+        shapeBtn.setBounds (x, cy + 12, cw, 25);
     }
+    lanePanel.setBounds (kLeft.getX() + 6, kLeft.getBottom() - 94, kLeft.getWidth() - 12, 88);
     for (int i = 0; i < (int) emptyBtns.size(); ++i)
         emptyBtns[(size_t) i]->setBounds (x0 + (i % 2) * 212, ry + 10 + (i / 2) * 40, 204, 32);
 }
@@ -1172,6 +1189,19 @@ bool BbEditor::keyPressed (const juce::KeyPress& k)
 {
     if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { deleteSelected(); return true; }
     return false;
+}
+
+void BbEditor::selectLane (int lane, bool drop)
+{
+    selLane = lane;
+    selLaneDrop = drop;
+    lanePanel.refresh();
+    lanes.repaint();
+    if (lane >= 0)
+    {
+        const juce::String nm = drop ? juce::String (proc.song.dropLanes[(size_t) lane].name) : juce::String (bb::breakLaneName (lane));
+        setStatus (nm + ": set it up on its own in the lane panel (bottom left). Right-click a lane name for samples and more");
+    }
 }
 
 void BbEditor::select (int uid)
@@ -1390,7 +1420,15 @@ void BbEditor::changeListenerCallback (juce::ChangeBroadcaster*)
     refreshButtons();
     buildPanel();
     refreshPanelValues();
+    {
+        // keep the picked lane while it still makes sense for the selected box
+        const int idx = proc.selectedIndex();
+        const bool drop = idx >= 0 && bb::isDropType (proc.song.boxes[(size_t) idx].type);
+        const int n = drop ? (int) proc.song.dropLanes.size() : bb::kNumBreakLanes;
+        if (selLane >= 0 && (idx < 0 || drop != selLaneDrop || selLane >= n || proc.song.boxes[(size_t) idx].type == bb::BoxType::Empty)) selLane = -1;
+    }
     lanes.rebuild();
+    lanePanel.refresh();
     if (laneMgr.isVisible() && laneMgr.getNumChildComponents() > 0) {}
     timeline.repaint();
     if (proc.getStatus().isNotEmpty()) setStatus (proc.getStatus(), proc.getStatus().startsWith ("Couldn't") || proc.getStatus().startsWith ("Not enough"));
@@ -1406,4 +1444,205 @@ void BbEditor::timerCallback()
         timeline.repaint();
         lanes.repaint();
     }
+}
+
+// ================================================================ lane panel
+LanePanel::LanePanel (BbEditor& e, BbProcessor& p) : ed (e), proc (p)
+{
+    title.setFont (wfont (12.5f, true));
+    title.setColour (juce::Label::textColourId, text);
+    addAndMakeVisible (title);
+    back.setTooltip ("This lane's previous pattern");
+    fwd.setTooltip ("Forward again");
+    dice.setTooltip ("A new pattern for this lane only - every other lane stays as it is");
+    reset.setTooltip ("This lane follows the box again");
+    auto edit = [this] (std::function<void (bb::LaneSet&)> f)
+    {
+        const int idx = proc.selectedIndex();
+        if (idx < 0 || ed.selLane < 0) return;
+        f (bb::editLaneSet (proc.song, idx, ed.selLane));
+        bb::tidyLaneSets (proc.song.boxes[(size_t) idx]);
+        ed.edited();
+    };
+    dice.onClick = [this, edit] { const int uid = proc.selectedIndex() >= 0 ? proc.song.boxes[(size_t) proc.selectedIndex()].uid : 0; edit ([&] (bb::LaneSet& l) { bb::laneDiceNew (l, (uint32_t) (uid * 131 + ed.selLane)); }); };
+    back.onClick = [edit] { edit ([] (bb::LaneSet& l) { bb::laneDiceBack (l); }); };
+    fwd.onClick = [edit] { edit ([] (bb::LaneSet& l) { bb::laneDiceForward (l); }); };
+    reset.onClick = [this]
+    {
+        const int idx = proc.selectedIndex();
+        if (idx < 0 || ed.selLane < 0) return;
+        bb::resetLaneSet (proc.song, idx, ed.selLane);
+        ed.edited();
+    };
+    apply.onClick = [this]
+    {
+        const int idx = proc.selectedIndex();
+        if (idx < 0 || ed.selLane < 0) return;
+        const int n = bb::applyLaneSetEverywhere (proc.song, idx, ed.selLane);
+        const bool drop = bb::isDropType (proc.song.boxes[(size_t) idx].type);
+        ed.setStatus ("These lane settings now apply in " + juce::String (n + 1) + (drop ? " drop boxes (each keeps its own pattern)" : " breakdowns (each keeps its own pattern)"));
+        ed.edited();
+    };
+    for (auto* b : { &back, &dice, &fwd, &reset, &apply }) addAndMakeVisible (*b);
+    diceLbl.setFont (wfont (10.0f));
+    diceLbl.setColour (juce::Label::textColourId, grey);
+    diceLbl.setJustificationType (juce::Justification::centred);
+    addAndMakeVisible (diceLbl);
+    static const char* names[kNum] = { "Energy", "Variation", "Density", "Level", "Pitch" };
+    static const char* tips[kNum] = { "This lane's own energy: lower comes in later and plays sparser, higher earlier and busier; 85% and up plays from bar 1. Turn fully left (or double-click) to follow the box",
+                                      "This lane's own variation. Turn fully left (or double-click) to follow the box",
+                                      "Fewer or more hits: below 100% the weaker hits go, above 100% ghost 16ths join in. The pattern style stays",
+                                      "This lane's velocity", "This lane's pitch in semitones (moves the MIDI note)" };
+    for (int k = 0; k < kNum; ++k)
+    {
+        auto& kn = knobs[(size_t) k];
+        kn.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        kn.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 13);
+        kn.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        kn.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+        kn.setColour (juce::Slider::textBoxTextColourId, text);
+        kn.setTooltip (tips[k]);
+        if (k == kEnergy || k == kVariation)
+        {
+            kn.setRange (-1.0, 100.0, 1.0);
+            kn.setDoubleClickReturnValue (true, -1.0);
+            kn.textFromValueFunction = [] (double v) { return v < 0 ? juce::String ("Box") : juce::String ((int) v) + " %"; };
+        }
+        else if (k == kPitch)
+        {
+            kn.setRange (-12.0, 12.0, 1.0);
+            kn.setDoubleClickReturnValue (true, 0.0);
+            kn.textFromValueFunction = [] (double v) { return (v > 0 ? "+" : "") + juce::String ((int) v) + " st"; };
+        }
+        else
+        {
+            kn.setRange (50.0, 150.0, 1.0);
+            kn.setDoubleClickReturnValue (true, 100.0);
+            kn.textFromValueFunction = [] (double v) { return juce::String ((int) v) + " %"; };
+        }
+        kn.valueFromTextFunction = [] (const juce::String& t) { return t.startsWithIgnoreCase ("box") ? -1.0 : (double) t.getIntValue(); };
+        kn.onValueChange = [this, k] { if (! updating) changed (k, knobs[(size_t) k].getValue()); };
+        addAndMakeVisible (kn);
+        auto& lb = labels[(size_t) k];
+        lb.setText (names[k], juce::dontSendNotification);
+        lb.setFont (wfont (10.5f, true));
+        lb.setColour (juce::Label::textColourId, grey);
+        lb.setJustificationType (juce::Justification::centred);
+        addAndMakeVisible (lb);
+    }
+    entryLbl.setText ("Comes In At", juce::dontSendNotification);
+    entryLbl.setFont (wfont (10.5f, true));
+    entryLbl.setColour (juce::Label::textColourId, grey);
+    addAndMakeVisible (entryLbl);
+    entry.setTooltip ("Auto: energy and build-up decide. Bar n: this lane comes in at that bar of the box, whatever the energy");
+    entry.onChange = [this, edit] { if (! updating) edit ([this] (bb::LaneSet& l) { l.entry = juce::jmax (0, entry.getSelectedId() - 1); }); };
+    addAndMakeVisible (entry);
+    refresh();
+}
+
+void LanePanel::changed (int k, double v)
+{
+    const int idx = proc.selectedIndex();
+    if (idx < 0 || ed.selLane < 0) return;
+    auto& l = bb::editLaneSet (proc.song, idx, ed.selLane);
+    const int iv = (int) std::lround (v);
+    switch (k)
+    {
+        case kEnergy: l.energy = iv; break;
+        case kVariation: l.variation = iv; break;
+        case kDensity: l.density = iv; break;
+        case kLevel: l.level = iv; break;
+        default: l.pitch = iv; break;
+    }
+    bb::tidyLaneSets (proc.song.boxes[(size_t) idx]);
+    ed.edited();
+}
+
+void LanePanel::refresh()
+{
+    const int idx = proc.selectedIndex();
+    const bool boxOk = idx >= 0 && proc.song.boxes[(size_t) idx].type != bb::BoxType::Empty;
+    setVisible (boxOk);
+    if (! boxOk) return;
+    const auto& b = proc.song.boxes[(size_t) idx];
+    const bool drop = bb::isDropType (b.type), dropLike = drop && b.type != bb::BoxType::MixCheck;
+    active = ed.selLane >= 0 && ed.selLaneDrop == drop;
+    updating = true;
+    const bb::LaneSet def;
+    const auto* ls = active ? bb::laneSetFor (proc.song, idx, ed.selLane) : nullptr;
+    const auto& l = ls != nullptr ? *ls : def;
+    bool stdLane = false, locked = false;
+    if (active)
+    {
+        stdLane = drop && bb::isLaneStandard (proc.song, idx, ed.selLane);
+        locked = bb::isLaneLocked (proc.song, idx, ed.selLane);
+        const juce::String nm = drop ? juce::String (proc.song.dropLanes[(size_t) ed.selLane].name) : juce::String (bb::breakLaneName (ed.selLane));
+        title.setText ("LANE: " + nm.toUpperCase(), juce::dontSendNotification);
+        title.setColour (juce::Label::textColourId, red.brighter (0.3f));
+    }
+    else
+    {
+        title.setText ("LANE: click a lane name", juce::dontSendNotification);
+        title.setColour (juce::Label::textColourId, grey);
+    }
+    apply.setButtonText (drop ? "ALL DROPS" : "ALL BREAKS");
+    apply.setTooltip (drop ? "Copy these lane settings to every drop box (each keeps its own pattern)" : "Copy these lane settings to every breakdown (each keeps its own pattern)");
+    knobs[kEnergy].setValue (l.energy, juce::dontSendNotification);
+    knobs[kVariation].setValue (l.variation, juce::dontSendNotification);
+    knobs[kDensity].setValue (l.density, juce::dontSendNotification);
+    knobs[kLevel].setValue (l.level, juce::dontSendNotification);
+    knobs[kPitch].setValue (l.pitch, juce::dontSendNotification);
+    entry.clear (juce::dontSendNotification);
+    entry.addItem ("Auto", 1);
+    for (int i = 1; i <= juce::jmin (b.len, 64); ++i) entry.addItem ("Bar " + juce::String (i), i + 1);
+    entry.setSelectedId (juce::jlimit (0, b.len, l.entry) + 1, juce::dontSendNotification);
+    diceLbl.setText (l.hist.empty() ? juce::String ("-") : juce::String (l.histPos + 1) + "/" + juce::String ((int) l.hist.size()), juce::dontSendNotification);
+    const bool hasVar = bb::hasParam (b.type, "variation");
+    auto en = [] (juce::Component& c, bool on) { c.setEnabled (on); c.setAlpha (on ? 1.0f : 0.35f); };
+    en (title, true);
+    en (knobs[kEnergy], active && dropLike);        en (labels[kEnergy], active && dropLike);
+    en (knobs[kVariation], active && hasVar && ! stdLane); en (labels[kVariation], active && hasVar && ! stdLane);
+    en (knobs[kDensity], active && ! stdLane);      en (labels[kDensity], active && ! stdLane);
+    en (knobs[kLevel], active);                     en (labels[kLevel], active);
+    en (knobs[kPitch], active);                     en (labels[kPitch], active);
+    en (entry, active && dropLike);                 en (entryLbl, active && dropLike);
+    en (dice, active && ! stdLane && ! locked);
+    en (back, active && ! stdLane && ! locked && l.histPos > 0);
+    en (fwd, active && ! stdLane && ! locked && l.histPos + 1 < (int) l.hist.size());
+    en (diceLbl, active);
+    en (reset, active && ls != nullptr);
+    en (apply, active);
+    updating = false;
+    repaint();
+}
+
+void LanePanel::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (juce::Colours::black.withAlpha (0.35f));
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (active ? red.withAlpha (0.8f) : line);
+    g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+}
+
+void LanePanel::resized()
+{
+    const int x0 = 8;
+    int x = x0;
+    title.setBounds (x, 4, 132, 22); x += 134;
+    back.setBounds (x, 4, 24, 22); x += 26;
+    dice.setBounds (x, 4, 50, 22); x += 52;
+    fwd.setBounds (x, 4, 24, 22); x += 25;
+    diceLbl.setBounds (x, 4, 30, 22); x += 32;
+    reset.setBounds (x, 4, 54, 22); x += 58;
+    apply.setBounds (x, 4, getWidth() - x - 8, 22);
+    int kx = x0;
+    for (int k = 0; k < kNum; ++k)
+    {
+        labels[(size_t) k].setBounds (kx, 30, 60, 12);
+        knobs[(size_t) k].setBounds (kx + 4, 41, 52, 44);
+        kx += 62;
+    }
+    entryLbl.setBounds (kx + 6, 34, getWidth() - kx - 14, 13);
+    entry.setBounds (kx + 6, 50, getWidth() - kx - 14, 24);
 }

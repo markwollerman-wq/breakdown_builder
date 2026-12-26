@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.3.1", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.3.2", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -371,6 +371,14 @@ int main (int argc, char** argv)
         std::swap (p.song.dropLanes[3], p.song.dropLanes[4]);
         bb::setLaneIncluded (p.song, mainDrop, 12, true);
         p.song.boxes[(size_t) mainDrop].set ("diceLanes", 1);
+        {
+            auto& lset = bb::editLaneSet (p.song, mainDrop, 8);
+            lset.level = 77; lset.pitch = -2; lset.density = 120; lset.entry = 2; lset.variation = 30;
+            bb::laneDiceNew (lset, 11);
+            bb::laneDiceNew (lset, 11);
+            bb::laneDiceBack (lset);
+            bb::editLaneSet (p.song, full, bb::BK_Snare).level = 64;
+        }
         p.dragSection = true;
         p.songChanged();
         check (p.boxNotes (full).size() > 0 && b.hist.size() == 3, "dice history " + juce::String ((int) b.hist.size()) + " (was " + juce::String ((int) before) + " notes)");
@@ -404,6 +412,13 @@ int main (int argc, char** argv)
         check (p2.song.boxes[(size_t) p2.song.boxAtBar (100)].include == p.song.boxes[(size_t) p.song.boxAtBar (100)].include
                && ! p2.song.boxes[(size_t) p2.song.boxAtBar (100)].include.empty() && p2.song.boxes[(size_t) p2.song.boxAtBar (100)].geti ("diceLanes") == 1
                && p2.dragSection, "IN lanes, Dice lanes and the drag switch restored");
+        {
+            const auto* a = bb::laneSetFor (p.song, p.song.boxAtBar (100), 8);
+            const auto* c = bb::laneSetFor (p2.song, p2.song.boxAtBar (100), 8);
+            const auto* bs = bb::laneSetFor (p2.song, p2.song.boxAtBar (30), bb::BK_Snare);
+            check (a && c && c->level == 77 && c->pitch == -2 && c->density == 120 && c->entry == 2 && c->variation == 30 && c->seed == a->seed && c->hist == a->hist && c->histPos == 1
+                   && bs && bs->level == 64, "lane panel settings and lane dice history restored (drop and breakdown)");
+        }
     }
 
     std::cout << "Learn live while Ableton plays" << std::endl;
@@ -523,6 +538,27 @@ int main (int argc, char** argv)
         be->select (pv.song.boxes[(size_t) md].uid);
         pump (150);
         snapshot (*ed, outDir.getChildFile ("screenshot_std.png"));
+        {
+            // the lane panel: pick Screech Stab in the main drop, change it, screenshot
+            int stab = -1;
+            for (int i = 0; i < (int) pv.song.dropLanes.size(); ++i) if (pv.song.dropLanes[(size_t) i].role == bb::Role::Stab) stab = i;
+            be->selectLane (stab, true);
+            auto& ls = bb::editLaneSet (pv.song, md, stab);
+            ls.energy = 90; ls.level = 80; ls.pitch = 3; ls.density = 130; ls.entry = 2;
+            bb::laneDiceNew (ls, 5);
+            be->edited();
+            pump (150);
+            snapshot (*ed, outDir.getChildFile ("screenshot_lane.png"));
+            check (be->selLane == stab, "clicking a lane picks it for the lane panel");
+            be->select (pv.song.boxes[(size_t) pv.song.boxAtBar (103)].uid);   // a small mini: a breakdown, so the drop lane lets go
+            pump (100);
+            check (be->selLane < 0, "switching to a breakdown lets go of a drop lane");
+            be->select (pv.song.boxes[(size_t) full].uid);
+            be->selectLane (bb::BK_Snare, false);
+            pump (150);
+            snapshot (*ed, outDir.getChildFile ("screenshot_lane_break.png"));
+            be->selectLane (-1, false);
+        }
         // delete key: removing the mix check shortens the song by 8 bars
         const int barsBefore = pv.song.bars;
         be->select (pv.song.boxes.back().uid);

@@ -1043,11 +1043,81 @@ static int laneKey (const Song& song, const Box& b, int lane)
     return lane;
 }
 
-std::vector<Note> generateBox (const Song& song, int index, const GenOptions& opt)
+static int laneOfKey (const Song& song, const Box& b, int key)
+{
+    if (! isDropType (b.type)) return key >= 0 && key < kNumBreakLanes ? key : -1;
+    for (size_t i = 0; i < song.dropLanes.size(); ++i) if (song.dropLanes[i].uid == key) return (int) i;
+    return -1;
+}
+
+// density: below 100 the weaker hits go first, above 100 ghost 16ths join in the bars the lane plays
+static void applyDensity (std::vector<Note>& v, int lane, int density, uint32_t seed)
+{
+    if (density == 100) return;
+    std::vector<size_t> idx;
+    for (size_t i = 0; i < v.size(); ++i) if (v[i].lane == lane) idx.push_back (i);
+    if (idx.empty()) return;
+    Rng r (mix32 (seed, (uint32_t) lane * 131u + 77u));
+    if (density < 100)
+    {
+        const int remove = (int) std::lround ((double) idx.size() * (100 - density) / 100.0);
+        std::vector<std::pair<double, size_t>> order;
+        for (auto i : idx) order.push_back ({ v[i].vel + r.uni() * 0.9, i });
+        std::sort (order.begin(), order.end());
+        std::vector<bool> drop (v.size(), false);
+        for (int k = 0; k < remove && k < (int) order.size(); ++k) drop[order[(size_t) k].second] = true;
+        std::vector<Note> keep;
+        for (size_t i = 0; i < v.size(); ++i) if (! drop[i]) keep.push_back (v[i]);
+        v.swap (keep);
+        return;
+    }
+    std::set<int> used, bars;
+    for (auto i : idx) { used.insert ((int) std::lround (v[i].beat * 4.0)); bars.insert ((int) (v[i].beat / 4.0)); }
+    std::vector<int> free;
+    for (int bar : bars) for (int st = 0; st < 16; ++st) if (! used.count (bar * 16 + st)) free.push_back (bar * 16 + st);
+    const int add = std::min ((int) free.size(), (int) std::lround ((double) idx.size() * (density - 100) / 100.0));
+    const int note = v[idx[0]].note;
+    for (int k = 0; k < add; ++k)
+    {
+        const int pick = r.range (k, (int) free.size() - 1);
+        std::swap (free[(size_t) k], free[(size_t) pick]);
+        v.push_back ({ lane, free[(size_t) k] * 0.25, 0.25, note, 40 + r.range (0, 18) });
+    }
+}
+
+// raw notes + the lane panel's pattern settings + locks and mutes (level and pitch come on top, in generateBox)
+static std::vector<Note> generateCore (const Song& song, int index, const GenOptions& opt)
 {
     if (index < 0 || index >= (int) song.boxes.size()) return {};
     const Box& b = song.boxes[(size_t) index];
     std::vector<Note> v = generateRaw (song, index, opt);
+    const bool dropLike = isDropType (b.type) && b.type != BoxType::MixCheck;
+    for (auto& kv : b.laneSets)
+    {
+        const int key = kv.first;
+        const LaneSet& ls = kv.second;
+        const int lane = laneOfKey (song, b, key);
+        if (lane < 0) continue;
+        const bool std = isDropType (b.type) && b.standard.count (key) > 0;
+        const bool ov = ! std && (ls.seed != 0 || (dropLike && (ls.energy >= 0 || ls.entry > 0)) || (ls.variation >= 0 && hasParam (b.type, "variation")));
+        if (ov)
+        {
+            // the same box made again with this lane's own dice / energy / variation; only this lane's notes are kept
+            Song s2 = song;
+            Box& b2 = s2.boxes[(size_t) index];
+            b2.laneSets.clear();
+            if (ls.seed != 0) b2.seed = mix32 (b.seed, ls.seed);
+            if (dropLike && ls.energy >= 0) { b2.set ("energyAuto", 1); b2.set ("energy", ls.energy); }
+            if (dropLike && (ls.entry > 0 || ls.energy >= 85)) b2.include.insert (key);   // high lane energy: in from bar 1, whatever the build-up
+            if (ls.variation >= 0 && hasParam (b.type, "variation")) b2.set ("variation", ls.variation);
+            const auto alt = generateRaw (s2, index, opt);
+            v.erase (std::remove_if (v.begin(), v.end(), [&] (const Note& n) { return n.lane == lane; }), v.end());
+            for (auto& n : alt) if (n.lane == lane) v.push_back (n);
+        }
+        if (dropLike && ls.entry > 1)
+            v.erase (std::remove_if (v.begin(), v.end(), [&] (const Note& n) { return n.lane == lane && n.beat < (ls.entry - 1) * 4.0 - 1e-6; }), v.end());
+        if (! std) applyDensity (v, lane, ls.density, b.seed ^ ls.seed);
+    }
     const int nLanes = isDropType (b.type) ? (int) song.dropLanes.size() : kNumBreakLanes;
     for (int lane = 0; lane < nLanes; ++lane)
     {
@@ -1064,6 +1134,77 @@ std::vector<Note> generateBox (const Song& song, int index, const GenOptions& op
     }
     std::sort (v.begin(), v.end(), [] (const Note& x, const Note& y) { return x.beat < y.beat || (! (y.beat < x.beat) && x.lane < y.lane); });
     return v;
+}
+
+std::vector<Note> generateBox (const Song& song, int index, const GenOptions& opt)
+{
+    std::vector<Note> v = generateCore (song, index, opt);
+    if (v.empty()) return v;
+    const Box& b = song.boxes[(size_t) index];
+    for (auto& kv : b.laneSets)
+    {
+        const LaneSet& ls = kv.second;
+        if (ls.level == 100 && ls.pitch == 0) continue;
+        const int lane = laneOfKey (song, b, kv.first);
+        for (auto& n : v)
+            if (n.lane == lane)
+            {
+                n.vel = std::clamp ((int) std::lround (n.vel * ls.level / 100.0), 1, 127);
+                n.note = std::clamp (n.note + ls.pitch, 0, 127);
+            }
+    }
+    return v;
+}
+
+const LaneSet* laneSetFor (const Song& song, int boxIndex, int lane)
+{
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return nullptr;
+    const Box& b = song.boxes[(size_t) boxIndex];
+    auto it = b.laneSets.find (laneKey (song, b, lane));
+    return it == b.laneSets.end() ? nullptr : &it->second;
+}
+
+LaneSet& editLaneSet (Song& song, int boxIndex, int lane)
+{
+    Box& b = song.boxes[(size_t) boxIndex];
+    return b.laneSets[laneKey (song, b, lane)];
+}
+
+void resetLaneSet (Song& song, int boxIndex, int lane)
+{
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return;
+    Box& b = song.boxes[(size_t) boxIndex];
+    b.laneSets.erase (laneKey (song, b, lane));
+}
+
+void tidyLaneSets (Box& b)
+{
+    for (auto it = b.laneSets.begin(); it != b.laneSets.end();)
+        it = it->second.isDefault() && it->second.hist.empty() ? b.laneSets.erase (it) : std::next (it);
+}
+
+int applyLaneSetEverywhere (Song& song, int boxIndex, int lane)
+{
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return 0;
+    const Box& src = song.boxes[(size_t) boxIndex];
+    const bool drop = isDropType (src.type);
+    const int key = laneKey (song, src, lane);
+    LaneSet from;
+    if (auto it = src.laneSets.find (key); it != src.laneSets.end()) from = it->second;
+    int n = 0;
+    for (int i = 0; i < (int) song.boxes.size(); ++i)
+    {
+        if (i == boxIndex) continue;
+        Box& b = song.boxes[(size_t) i];
+        if (drop ? ! isDropType (b.type) : ! isBreak (b.type)) continue;
+        LaneSet& to = b.laneSets[key];
+        to.energy = from.energy; to.variation = from.variation; to.density = from.density;
+        to.level = from.level; to.pitch = from.pitch;
+        to.entry = std::min (from.entry, b.len);
+        tidyLaneSets (b);
+        ++n;
+    }
+    return n;
 }
 
 std::vector<Note> wholeSongDrops (const Song& song, const GenOptions& opt)
@@ -1096,7 +1237,7 @@ void lockLane (Song& song, int boxIndex, int lane, const GenOptions& opt)
 {
     if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return;
     std::vector<Note> cur;
-    for (auto& n : generateBox (song, boxIndex, opt))
+    for (auto& n : generateCore (song, boxIndex, opt))   // before level / pitch: those still apply on top of a locked lane
         if (n.lane == lane) cur.push_back (n);
     Box& b = song.boxes[(size_t) boxIndex];
     b.locked[laneKey (song, b, lane)] = cur;

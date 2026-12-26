@@ -63,6 +63,15 @@ Drop lanes: **Kick Primary, Kick Secondary, Kick Third, Rolling Kicks, Bass, Mid
 - **Bass and Mid Bass:** the standard off-beat bass (the "&" of every beat) in every bar a kick plays, whichever kick the section uses, on learned tracks too. They're there so the bass lines up with the kick from the start; change the notes later in Ableton. MIDI notes default to C1 (Bass) and C2 (Mid Bass).
 - **IN (include):** tick it on a lane and that lane plays in this section from bar 1, whatever the energy or build-up. In an outro it stays to the last bar while the unticked lanes strip out (for example kick and ride at the end instead of kick and closed hat). M still mutes it. Click a lane's name for **Include (IN) in every drop** or **Back to auto in every drop**.
 - **Dice Lanes (per drop box, off by default):** the dice also picks which optional lanes play, so each roll changes the line-up, not just the patterns. More lanes join at higher energy. The kick, bass, closed hat and clap always play, and IN, M and L lanes are left alone.
+- **Lane panel (bottom left, drops and breakdowns):** click a lane's name to pick it (right-click the name for samples and the other options). The panel sets that lane on its own in the selected box:
+  - **Energy** (drops): Box = follow the box, or the lane's own value; lower comes in later and plays sparser, 85% and up plays from bar 1.
+  - **Variation:** Box, or the lane's own (where the box has a Variation setting).
+  - **Density** 50-150%: fewer hits (the weaker ones go first) or extra ghost 16ths, same pattern style.
+  - **Level** 50-150% velocity, **Pitch** -12 to +12 semitones (moves the MIDI note).
+  - **Comes In At** (drops): Auto, or a bar of the box.
+  - **< DICE >:** a new pattern for this lane only, with its own history. The box DICE still rolls it too.
+  - **RESET** (follow the box again) and **ALL DROPS / ALL BREAKS** (copy the settings, not the dice, to every drop or every breakdown).
+  - A lane with its own settings shows a dot after its name. STD greys out Variation, Density and the dice; L (lock) greys out the dice but Level and Pitch still apply.
 - **Layers come in** every 4, 8 or 16 bars, counted across the whole drop (drops joined by small minis count as one).
 - **Energy builds through the track:** moderate after the intro, rising to the **main drop** (the drop after the longest full breakdown) at 100%. Drops after it sit at 85%, and the outro is lighter. Set a box's energy yourself with Energy: Manual.
 - **Style:** Hard Techno, Industrial, Hard Groove or Schranz. Plus variation (pattern B after a break, and changes every 8 bars), fills at phrase ends and before breaks (snare runs, tom runs, hat drop-outs), screech stabs, swing and humanise.
@@ -141,6 +150,7 @@ Plugin tests: add `-DBB_BUILD_TESTS=ON`, then run `BbTest out full_track.wav [8b
 
 ## Versions
 
+- **v1.3.2:** Lane panel: click a lane name to set its own Energy, Variation, Density, Level, Pitch, Comes In At and lane dice, per box, with ALL DROPS / ALL BREAKS. Box settings are now in three columns.
 - **v1.3.1:** Bass and Mid Bass lanes (off-beat bass under the kick). IN tick per drop lane, and Include in every drop. Dice Lanes switch: the dice picks the line-up. Drops drag: Whole song / This section. Multi-track files now have 26 tracks.
 - **v1.3.0:** Four kick lanes (Kick Primary, Kick Secondary, Kick Third, Rolling Kicks) with a Kick choice per drop box, on learned tracks too; a Rolling Pattern choice; breakdown kicks follow the next drop's kick; the mix check gives each kick 2 bars. Multi-track files now have 24 tracks with the kicks first. Sessions saved in older versions get the new lanes.
 - **v1.2.0:** Empty lanes in multi-track files get a keep-alive (a silent controller message, or a tiny note), so Ableton can't skip them and every lane lands on its matching track.
