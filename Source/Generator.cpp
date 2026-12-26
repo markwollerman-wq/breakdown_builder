@@ -578,6 +578,8 @@ std::vector<Hit> standardBar (Role r, int bar, bool hat16)
         case (int) Role::Crash:      if (bar % 4 == 0) steps ({ 0 }, 112, 1.0); break;
         case (int) Role::Impact:     if (bar == 0) steps ({ 0 }, 120, 2.0); break;
         case (int) Role::Stab:       if (bar % 2 == 0) steps ({ 6 }, 108, 0.5); break;
+        case (int) Role::Bass:       steps ({ 2, 6, 10, 14 }, 110, 0.25); break;
+        case (int) Role::MidBass:    steps ({ 2, 6, 10, 14 }, 104, 0.25); break;
         case (int) Role::Riser:      if (bar % 8 == 4) steps ({ 0 }, 96, 16.0); break;
         case (int) Role::RevCrash:   if (bar % 4 == 3) steps ({ 0 }, 104, 4.0); break;
         case (int) Role::Downlifter: if (bar % 4 == 0) steps ({ 0 }, 96, 4.0); break;
@@ -596,6 +598,8 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
     const bool outro = b.type == BoxType::Outro;
     Rng rng (b.seed);
     const int baseVariant = c.indexInGroup + (int) (b.seed & 1u);
+    const std::set<int> diced = diceLaneChoice (song, b, e);
+    const bool diceOn = b.geti ("diceLanes") == 1;
     for (size_t li = 0; li < song.dropLanes.size(); ++li)
     {
         const DropLane& lane = song.dropLanes[li];
@@ -619,27 +623,45 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
                 for (int k = 0; k < 4; ++k) o.add (L, bar * 4.0 + k, 120, 0.25, lane.note);
             continue;
         }
+        if (isBassRole (r))
+        {
+            // off-beat bass under the kick, in every bar a kick plays (every bar of a drop)
+            for (int bar = 0; bar < b.len; ++bar)
+                for (auto& h : standardBar (r, bar, true)) o.add (L, bar * 4.0 + h.beat, h.vel, h.len, lane.note);
+            continue;
+        }
         Rng lr (mix32 (b.seed, (uint32_t) lane.uid * 7u + 3u));
         const int note = lane.note;
         const Tier t = tierFor (r, style);
-        const bool marker = r == Role::Crash || r == Role::Impact || r == Role::Toms || r == Role::Riser || r == Role::RevCrash || r == Role::Downlifter;
+        const bool marker = isMarkerRole (r);
+        // IN: plays from bar 1 whatever the energy or tier, and stays to the end of an outro.
+        // Dice lanes: the dice picks which optional lanes play; picked lanes come in from bar 1 too.
+        const bool inTick = b.include.count (lane.uid) > 0;
+        if (diceOn && ! inTick && isDiceOptional (r) && ! diced.count ((int) li)) continue;
+        const bool forceIn = inTick || (diceOn && diced.count ((int) li) > 0);
+        if (inTick && r == Role::Toms)
+        {
+            for (int bar = 0; bar < b.len; ++bar)
+                for (auto& h : standardBar (r, c.groupOffset + bar, true)) o.add (L, bar * 4.0 + h.beat, h.vel, h.len, note + h.off);
+            continue;
+        }
         if (b.standard.count (lane.uid))
         {
             // standard groove: fixed pattern, still following the build-up, the energy and the outro
             const bool hat16 = b.geti ("hatStd") == 0;
             if (r == Role::Impact) { if (c.afterBreak || c.indexInGroup == 0) o.add (L, 0.0, 120, 2.0, note); continue; }
             if (r == Role::Crash && (c.afterBreak || (c.indexInGroup == 0 && b.start > 0))) o.add (L, 0.0, 118, 1.0, note);
-            if (! marker && e < t.thr) continue;
+            if (! marker && e < t.thr && ! forceIn) continue;
             for (int bar = 0; bar < b.len; ++bar)
             {
                 const int gbar = c.groupOffset + bar;
                 if (outro)
                 {
                     static const double exitFrac[4] = { 0.9, 0.75, 0.5, 0.25 };
-                    if (r != Role::Kick && ! marker && gbar >= (int) std::lround (c.groupLen * exitFrac[std::clamp (t.tier, 0, 3)])) continue;
+                    if (! inTick && ! marker && gbar >= (int) std::lround (c.groupLen * exitFrac[std::clamp (t.tier, 0, 3)])) continue;
                 }
-                else if (! marker && gbar < t.tier * rate) continue;
-                if (b.type == BoxType::IntroFull && r == Role::Clap && gbar < 8) continue;
+                else if (! marker && ! forceIn && gbar < t.tier * rate) continue;
+                if (b.type == BoxType::IntroFull && r == Role::Clap && gbar < 8 && ! forceIn) continue;
                 for (auto& h : standardBar (r, gbar, hat16))
                     if (! (r == Role::Crash && bar == 0 && h.beat == 0.0 && (c.afterBreak || (c.indexInGroup == 0 && b.start > 0))))
                         o.add (L, bar * 4.0 + h.beat, h.vel, h.len, note + h.off);
@@ -667,14 +689,14 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
         }
         if (r == Role::Stab)
         {
-            if (stabs <= 0.0 || e < t.thr || b.type == BoxType::IntroFull) continue;
+            if (! forceIn && (stabs <= 0.0 || e < t.thr || b.type == BoxType::IntroFull)) continue;
             for (int ph = 0; ph * 4 < b.len; ++ph)
             {
                 const int gbar = c.groupOffset + ph * 4;
-                if (! outro && gbar < t.tier * rate) continue;
-                if (outro && ph * 4 >= b.len / 2) continue;
+                if (! outro && ! forceIn && gbar < t.tier * rate) continue;
+                if (outro && ! inTick && ph * 4 >= b.len / 2) continue;
                 static const std::vector<std::pair<int, int>> cand { { 1, 6 }, { 1, 14 }, { 3, 11 }, { 3, 6 }, { 2, 14 }, { 3, 14 } };
-                const int n = 1 + (int) std::lround (stabs * 3.0);
+                const int n = 1 + (int) std::lround (std::max (stabs, forceIn ? 0.4 : 0.0) * 3.0);
                 Rng pr (mix32 (b.seed, (uint32_t) ph * 31u + (uint32_t) lane.uid));
                 for (int k = 0; k < n; ++k)
                 {
@@ -687,20 +709,20 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
         }
         if (marker) continue;
         // ---- grooves
-        if (e < t.thr) continue;
+        if (e < t.thr && ! forceIn) continue;
         for (int bar = 0; bar < b.len; ++bar)
         {
             const int gbar = c.groupOffset + bar;
             if (outro)
             {
-                if (r != Role::Kick)
+                if (! inTick)
                 {
                     static const double exitFrac[4] = { 0.9, 0.75, 0.5, 0.25 };
                     if (gbar >= (int) std::lround (c.groupLen * exitFrac[std::clamp (t.tier, 0, 3)])) continue;
                 }
             }
-            else if (gbar < t.tier * rate) continue;
-            if (b.type == BoxType::IntroFull && r == Role::Clap && gbar < 8) continue;
+            else if (gbar < t.tier * rate && ! forceIn) continue;
+            if (b.type == BoxType::IntroFull && r == Role::Clap && gbar < 8 && ! forceIn) continue;
             int variant = baseVariant + ((variation > 0.3 && (gbar / 8) % 2 == 1) ? 1 : 0) + ((variation > 0.7 && gbar >= 16) ? 1 : 0);
             const char* pat = patternFor (r, style, variant, e);
             for (int st = 0; st < 16; ++st)
@@ -774,7 +796,7 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
         if (r == Role::Crash || r == Role::Impact) continue;
         const double frac = n.beat - std::floor (n.beat);
         if (swing > 0 && (std::abs (frac - 0.25) < 1e-6 || std::abs (frac - 0.75) < 1e-6)) n.beat += swing * 0.25 * 0.66;
-        if (hum > 0 && ! isKickRole (r))
+        if (hum > 0 && ! isKickRole (r) && ! isBassRole (r))
         {
             if (isStd (n.lane))
             {
@@ -799,6 +821,12 @@ void genMixCheck (Out& o, const Song& song, const Box& b)
         const DropLane& lane = song.dropLanes[li];
         if (! lane.enabled) continue;
         const Role r = lane.role;
+        if (isBassRole (r))
+        {
+            for (int bar = 0; bar < b.len; ++bar)
+                for (auto& h : standardBar (r, bar, true)) o.add ((int) li, bar * 4.0 + h.beat, h.vel, h.len, lane.note);
+            continue;
+        }
         if (isKickRole (r))
         {
             // the kicks take turns, 2 bars each: Primary, Secondary, Third + Rolling
@@ -854,7 +882,7 @@ void genMixCheck (Out& o, const Song& song, const Box& b)
         if (r == Role::Crash || r == Role::Impact) continue;
         const double frac = n.beat - std::floor (n.beat);
         if (swing > 0 && (std::abs (frac - 0.25) < 1e-6 || std::abs (frac - 0.75) < 1e-6)) n.beat += swing * 0.25 * 0.66;
-        if (hum > 0 && ! isKickRole (r)) n.vel = std::clamp (n.vel + (int) std::lround ((rng.uni() - 0.5) * 2.0 * hum * 14.0), 1, 127);
+        if (hum > 0 && ! isKickRole (r) && ! isBassRole (r)) n.vel = std::clamp (n.vel + (int) std::lround ((rng.uni() - 0.5) * 2.0 * hum * 14.0), 1, 127);
     }
 }
 
@@ -1137,6 +1165,47 @@ void setLaneStandard (Song& song, int boxIndex, int lane, bool on)
     const int uid = song.dropLanes[(size_t) lane].uid;
     if (on) { b.standard.insert (uid); b.locked.erase (uid); }
     else b.standard.erase (uid);
+}
+
+bool isLaneIncluded (const Song& song, int boxIndex, int lane)
+{
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size() || lane < 0 || lane >= (int) song.dropLanes.size()) return false;
+    const Box& b = song.boxes[(size_t) boxIndex];
+    return isDropType (b.type) && b.include.count (song.dropLanes[(size_t) lane].uid) > 0;
+}
+
+void setLaneIncluded (Song& song, int boxIndex, int lane, bool on)
+{
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size() || lane < 0 || lane >= (int) song.dropLanes.size()) return;
+    Box& b = song.boxes[(size_t) boxIndex];
+    if (! isDropType (b.type) || b.type == BoxType::MixCheck) return;
+    const int uid = song.dropLanes[(size_t) lane].uid;
+    if (on) b.include.insert (uid);
+    else b.include.erase (uid);
+}
+
+void setLaneIncludedEverywhere (Song& song, int lane, bool on)
+{
+    for (int i = 0; i < (int) song.boxes.size(); ++i) setLaneIncluded (song, i, lane, on);
+}
+
+std::set<int> diceLaneChoice (const Song& song, const Box& b, double energy)
+{
+    std::set<int> out;
+    if (b.type == BoxType::MixCheck || b.geti ("diceLanes") != 1) return out;
+    std::vector<int> pool;
+    for (size_t i = 0; i < song.dropLanes.size(); ++i)
+    {
+        const auto& l = song.dropLanes[i];
+        if (l.enabled && isDiceOptional (l.role) && ! b.include.count (l.uid)) pool.push_back ((int) i);
+    }
+    if (pool.empty()) return out;
+    // more lanes at higher energy: about a fifth of them at low energy, four fifths in the main drop
+    const int n = std::clamp ((int) std::lround ((double) pool.size() * (0.2 + 0.6 * std::clamp (energy, 0.0, 1.0))), 1, (int) pool.size());
+    Rng r (mix32 (b.seed, 0x6c616e65u));
+    for (int i = (int) pool.size() - 1; i > 0; --i) std::swap (pool[(size_t) i], pool[(size_t) r.range (0, i)]);
+    for (int i = 0; i < n; ++i) out.insert (pool[(size_t) i]);
+    return out;
 }
 
 void setLaneStandardEverywhere (Song& song, int lane, bool on)

@@ -154,6 +154,25 @@ SampleRef cymbal (double sr, double len, double scale, double hpF, double decay,
     return s;
 }
 
+SampleRef bassNote (double sr, double f, bool mid)
+{
+    // a bass note, not a kick: soft 12 ms attack, steady pitch, gentle release
+    const int n = (int) (sr * 0.17);
+    auto s = make (n);
+    double ph = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = i / sr;
+        ph += 2 * kPi * f / sr;
+        const double env = std::min (1.0, t / 0.012) * (t > 0.12 ? std::max (0.0, 1.0 - (t - 0.12) / 0.05) : 1.0);
+        double y = std::sin (ph);
+        if (mid) y = std::tanh (2.5 * (y + 0.35 * std::sin (2.0 * ph) + 0.2 * std::sin (3.0 * ph)));
+        s->l[(size_t) i] = s->r[(size_t) i] = (float) (y * env);
+    }
+    normalise (*s);
+    return s;
+}
+
 SampleRef cowbell (double sr)
 {
     const int n = (int) (sr * 0.35);
@@ -247,6 +266,8 @@ void Sounds::build (double sampleRate, double bpm, double revCrashBeats)
     set (Role::KickSecondary, kick (sr, false, 54.0, 170.0, 8.0, 2.2, 0.4));    // a different, tighter kick
     set (Role::KickThird, kick (sr, false, 46.0, 210.0, 5.5, 3.0, 0.5));        // harder, more driven
     set (Role::KickRolling, kick (sr, false, 62.0, 120.0, 18.0, 1.8, 0.18));    // short rolling hits
+    set (Role::Bass, bassNote (sr, 49.0, false));     // sub: a soft low sine on the off-beat
+    set (Role::MidBass, bassNote (sr, 98.0, true));   // mid bass: brighter, a little buzz
     set (Role::Snare, noiseShot (sr, 0.3, 2, 3200, 0.8, 14.0, 0.0, 3, 190.0, 0.9, 25.0));
     set (Role::GhostSnare, noiseShot (sr, 0.22, 2, 3600, 0.8, 20.0, 0.0, 4, 200.0, 0.6, 30.0));
     set (Role::Clap, clap (sr));

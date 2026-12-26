@@ -57,9 +57,9 @@ BoxType breakTypeForLength (int bars)
 
 static const char* kRoleNames[(int) Role::Count] = { "Kick", "Kick Thin", "Snare", "Clap", "Toms", "Closed Hat", "Open Hat", "Ride", "Ghost Snare", "Rim",
                                                      "Shaker", "Conga/Bongo", "Cowbell", "Tambourine", "Metal Hit", "Crash", "Impact", "Screech Stab",
-                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks" };
+                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass", "Mid Bass" };
 static const char* kRoleIds[(int) Role::Count] = { "kick", "kickthin", "snare", "clap", "toms", "chat", "ohat", "ride", "ghost", "rim", "shaker", "conga",
-                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll" };
+                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass" };
 const char* roleName (Role r) { return kRoleNames[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 const char* roleId (Role r) { return kRoleIds[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 Role roleFromId (const std::string& s)
@@ -112,13 +112,16 @@ void ensureKickLanes (std::vector<DropLane>& v)
         kickAt = 0;
     }
     int at = kickAt + 1;
-    for (Role r : { Role::KickSecondary, Role::KickThird, Role::KickRolling })
+    while (at < (int) v.size() && (isKickRole (v[(size_t) at].role) || isBassRole (v[(size_t) at].role))) ++at;
+    for (Role r : { Role::KickSecondary, Role::KickThird, Role::KickRolling, Role::Bass, Role::MidBass })
     {
         bool has = false;
         for (auto& l : v) has = has || l.role == r;
         if (has) continue;
         DropLane l;
         l.uid = ++maxUid; l.name = roleName (r); l.role = r;
+        if (r == Role::Bass) l.note = 36;      // C1
+        if (r == Role::MidBass) l.note = 48;   // C2
         v.insert (v.begin() + std::min (at, (int) v.size()), l);
         ++at;
     }
@@ -210,6 +213,7 @@ const std::vector<ParamDef>& paramsFor (BoxType t)
     static const std::vector<ParamDef> drop {
         choice ("kick", "Kick", { "Primary", "Secondary", "Rolling" }, 0),
         choice ("rollPattern", "Rolling Pattern", { "16ths", "Classic", "Gallop", "Off-beat" }, 0),
+        choice ("diceLanes", "Dice Lanes", { "Off", "On" }, 0),
         choice ("style", "Style", { "Hard Techno", "Industrial", "Hard Groove", "Schranz" }, 0),
         choice ("energyAuto", "Energy", { "Auto", "Manual" }, 0),
         knob ("energy", "Energy Level", 0, 100, 70, " %"),

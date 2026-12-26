@@ -41,8 +41,12 @@ BoxType breakTypeForLength (int bars);   // 1-3 Small mini, 4-6 Mini, 7-12 Fille
 // ---------------------------------------------------------------- sound roles and lanes
 enum class Role { Kick, KickThin, Snare, Clap, Toms, ClosedHat, OpenHat, Ride, GhostSnare, Rim, Shaker, Conga, Cowbell,
                   Tambourine, MetalHit, Crash, Impact, Stab, Riser, RevCrash, Downlifter,
-                  KickSecondary, KickThird, KickRolling, Count };
+                  KickSecondary, KickThird, KickRolling, Bass, MidBass, Count };
 inline bool isKickRole (Role r) { return r == Role::Kick || r == Role::KickSecondary || r == Role::KickThird || r == Role::KickRolling; }
+inline bool isBassRole (Role r) { return r == Role::Bass || r == Role::MidBass; }
+inline bool isMarkerRole (Role r) { return r == Role::Crash || r == Role::Impact || r == Role::Toms || r == Role::Riser || r == Role::RevCrash || r == Role::Downlifter; }
+// lanes the Dice lanes switch can bring in or leave out (not the backbone: kicks, bass, closed hat, clap; not the markers)
+inline bool isDiceOptional (Role r) { return ! isKickRole (r) && ! isBassRole (r) && ! isMarkerRole (r) && r != Role::ClosedHat && r != Role::Clap && r != Role::KickThin; }
 const char* roleName (Role);
 const char* roleId (Role);
 Role roleFromId (const std::string&);
@@ -100,6 +104,7 @@ struct Box
     std::vector<uint32_t> hist;        // dice history
     int histPos = 0;
     std::set<int> muted;               // lanes muted in this box
+    std::set<int> include;             // drop lanes (by uid) ticked IN: they play in this box whatever the energy or tier
     std::set<int> standard;            // drop lanes (by uid) playing their standard groove: the dice leaves them alone
     std::map<int, std::vector<Note>> locked;   // lanes locked: their notes are kept as they are
 

@@ -463,6 +463,7 @@ void LaneGrid::rebuild()
     {
         removeChildComponent (r.mute.get()); removeChildComponent (r.lock.get()); removeChildComponent (r.solo.get()); removeChildComponent (r.drag.get());
         if (r.stdBtn) removeChildComponent (r.stdBtn.get());
+        if (r.inBtn) removeChildComponent (r.inBtn.get());
     }
     rows.clear();
     boxIndex = proc.selectedIndex();
@@ -479,12 +480,12 @@ void LaneGrid::rebuild()
                 {
                     const auto& l = proc.song.dropLanes[(size_t) i];
                     if (! l.enabled) continue;
-                    rows.push_back ({ i, juce::String (l.name), BbProcessor::dropKey (l.uid), BbProcessor::laneKeyDrop (l.uid), {}, {}, {}, {}, {} });
+                    rows.push_back ({ i, juce::String (l.name), BbProcessor::dropKey (l.uid), BbProcessor::laneKeyDrop (l.uid), {}, {}, {}, {}, {}, {} });
                 }
             }
             else
                 for (int i = 0; i < bb::kNumBreakLanes; ++i)
-                    rows.push_back ({ i, juce::String (bb::breakLaneName (i)), BbProcessor::breakKey (i), BbProcessor::laneKeyBreak (i), {}, {}, {}, {}, {} });
+                    rows.push_back ({ i, juce::String (bb::breakLaneName (i)), BbProcessor::breakKey (i), BbProcessor::laneKeyBreak (i), {}, {}, {}, {}, {}, {} });
         }
     }
     for (auto& r : rows)
@@ -522,9 +523,22 @@ void LaneGrid::rebuild()
                 ed.edited();
             };
             addAndMakeVisible (*r.stdBtn);
+            const auto role = proc.song.dropLanes[(size_t) lane].role;
+            if (! bb::isKickRole (role) && ! bb::isBassRole (role) && proc.song.boxes[(size_t) boxIndex].type != bb::BoxType::MixCheck)
+            {
+                r.inBtn = std::make_unique<juce::TextButton> ("IN");
+                r.inBtn->setTooltip ("Include: this lane plays in this section from bar 1, whatever the energy or build-up (and right to the end of an outro). M still mutes it. Click the lane name to set it for every drop");
+                r.inBtn->onClick = [this, lane]
+                {
+                    const int idx = proc.selectedIndex();
+                    bb::setLaneIncluded (proc.song, idx, lane, ! bb::isLaneIncluded (proc.song, idx, lane));
+                    ed.edited();
+                };
+                addAndMakeVisible (*r.inBtn);
+            }
         }
         r.drag = std::make_unique<DragOut> ("", [this, lane] { return proc.laneMidiForDrag (lane); });
-        r.drag->setTooltip (dropBox ? "Drag this lane into Ableton: one clip for the whole song (drops only), drop it at bar 1"
+        r.drag->setTooltip (dropBox ? (proc.dragSection ? "Drag this lane of this section into Ableton at the box's first bar" : "Drag this lane into Ableton: one clip for the whole song (drops only), drop it at bar 1")
                                     : "Drag this lane of this breakdown into Ableton at the box's first bar, onto the same track as that sound's drop clip");
         for (juce::Component* c : { (juce::Component*) r.mute.get(), (juce::Component*) r.lock.get(), (juce::Component*) r.solo.get(), (juce::Component*) r.drag.get() })
             addAndMakeVisible (c);
@@ -542,6 +556,7 @@ void LaneGrid::refreshNotes()
         r.lock->setToggleState (bb::isLaneLocked (proc.song, boxIndex, r.lane), juce::dontSendNotification);
         r.solo->setToggleState (proc.getSoloKey() == r.soloKey, juce::dontSendNotification);
         if (r.stdBtn) r.stdBtn->setToggleState (bb::isLaneStandard (proc.song, boxIndex, r.lane), juce::dontSendNotification);
+        if (r.inBtn) r.inBtn->setToggleState (bb::isLaneIncluded (proc.song, boxIndex, r.lane), juce::dontSendNotification);
         bool has = false;
         for (auto& n : notes) if (n.lane == r.lane) { has = true; break; }
         r.drag->active = dropBox ? true : has;
@@ -568,7 +583,8 @@ void LaneGrid::resized()
     {
         auto r = rowBounds (i);
         const int bh = juce::jlimit (14, 24, r.getHeight() - 4), y = r.getCentreY() - bh / 2;
-        int x = r.getX() + nameW - 5 * (bh + 4) - 30;
+        int x = r.getX() + nameW - 5 * (bh + 4) - 62;
+        if (rows[(size_t) i].inBtn) rows[(size_t) i].inBtn->setBounds (x - bh - 9, y, bh + 6, bh);
         rows[(size_t) i].mute->setBounds (x, y, bh, bh); x += bh + 3;
         rows[(size_t) i].lock->setBounds (x, y, bh, bh); x += bh + 3;
         rows[(size_t) i].solo->setBounds (x, y, bh, bh); x += bh + 3;
@@ -591,7 +607,8 @@ void LaneGrid::paint (juce::Graphics& g)
         return;
     }
     const auto& b = proc.song.boxes[(size_t) boxIndex];
-    const juce::String head = dropBox ? "DROP LANES  -  each lane drags as ONE clip for the whole song (drops only), drop it at bar " + juce::String (proc.song.songStartBar)
+    const juce::String head = dropBox ? (proc.dragSection ? "DROP LANES  -  THIS SECTION: drag into Ableton at bar " + juce::String (proc.song.songStartBar + b.start) + ", onto the same tracks"
+                                                          : "DROP LANES  -  each lane drags as ONE clip for the whole song (drops only), drop it at bar " + juce::String (proc.song.songStartBar))
                                       : "BREAKDOWN LANES  -  drag into Ableton at bar " + juce::String (proc.song.songStartBar + b.start) + ", onto the same tracks as the drops";
     g.drawText (head, juce::Rectangle<int> (10, 2, getWidth() - 20, headerH - 2), juce::Justification::centredLeft);
     const int nx = nameW + 8, nw = getWidth() - nx - 8;
@@ -607,7 +624,7 @@ void LaneGrid::paint (juce::Graphics& g)
         g.setColour (text);
         g.setFont (wfont (juce::jmin (13.0f, (float) r.getHeight() * 0.48f), true));
         const auto smp = proc.laneSampleName (row.key);
-        const int textW = nameW - 5 * (juce::jlimit (14, 24, r.getHeight() - 4) + 4) - 40;
+        const int textW = nameW - 6 * (juce::jlimit (14, 24, r.getHeight() - 4) + 4) - 80;
         if (smp.isNotEmpty() && r.getHeight() >= 26)
         {
             g.drawFittedText (row.name, r.withWidth (textW).withTrimmedLeft (6).withHeight (r.getHeight() / 2 + 2), juce::Justification::bottomLeft, 1);
@@ -645,7 +662,7 @@ void LaneGrid::paint (juce::Graphics& g)
 void LaneGrid::mouseDown (const juce::MouseEvent& e)
 {
     const int i = rowAt (e.y);
-    if (i >= 0 && e.x < nameW - 150) laneMenu (i);
+    if (i >= 0 && e.x < nameW - 190) laneMenu (i);
 }
 
 void LaneGrid::laneMenu (int i)
@@ -663,6 +680,8 @@ void LaneGrid::laneMenu (int i)
         m.addSectionHeader (name + " groove");
         m.addItem (3, "Standard in every drop");
         m.addItem (4, "Back to generated in every drop");
+        m.addItem (5, "Include (IN) in every drop");
+        m.addItem (6, "Back to auto in every drop");
     }
     juce::Component::SafePointer<LaneGrid> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [safe, key, name, lane] (int r)
@@ -672,6 +691,13 @@ void LaneGrid::laneMenu (int i)
         {
             bb::setLaneStandardEverywhere (safe->proc.song, lane, r == 3);
             safe->ed.setStatus (name + (r == 3 ? " plays its standard groove in every drop" : " is generated again in every drop"));
+            safe->ed.edited();
+            return;
+        }
+        if (r == 5 || r == 6)
+        {
+            bb::setLaneIncludedEverywhere (safe->proc.song, lane, r == 5);
+            safe->ed.setStatus (name + (r == 5 ? " plays in every drop" : " comes in with the energy again in every drop"));
             safe->ed.edited();
             return;
         }
@@ -964,6 +990,21 @@ BbEditor::BbEditor (BbProcessor& p)
     keepBox.onChange = [this] { proc.keepAliveMode = keepBox.getSelectedId() - 1; setStatus (keepBox.getSelectedId() == 1 ? "Empty lanes get a silent message" : "Empty lanes get a tiny note"); };
     addAndMakeVisible (keepLbl);
     addAndMakeVisible (keepBox);
+    dragLbl.setText ("Drops drag:", juce::dontSendNotification);
+    dragLbl.setFont (wfont (11.0f, true));
+    dragLbl.setColour (juce::Label::textColourId, grey);
+    dragLbl.setJustificationType (juce::Justification::centredRight);
+    dragBox.addItem ("Whole song", 1);
+    dragBox.addItem ("This section", 2);
+    dragBox.setTooltip ("On a drop box: Whole song drags one clip covering every drop. This section drags just the selected box, as a clip covering only its bars (like a breakdown)");
+    dragBox.onChange = [this]
+    {
+        proc.dragSection = dragBox.getSelectedId() == 2;
+        setStatus (proc.dragSection ? "Drop drags now give just the selected section" : "Drop drags now give the whole song");
+        refreshButtons();
+    };
+    addAndMakeVisible (dragLbl);
+    addAndMakeVisible (dragBox);
 
     setSize (W, H);   // last: resized() needs every component
     proc.addChangeListener (this);
@@ -1059,7 +1100,9 @@ void BbEditor::resized()
     dragAll.setBounds (x, y, 190, h); x += 196;
     dragBreaks.setBounds (x, y, 190, h); x += 196;
     lanesBtn.setBounds (W - 14 - 110, y, 110, h);
-    status.setBounds (14, 816, W - 28 - 280, 36);
+    status.setBounds (14, 816, W - 28 - 570, 36);
+    dragLbl.setBounds (W - 14 - 560, 822, 100, 24);
+    dragBox.setBounds (W - 14 - 456, 821, 150, 26);
     keepLbl.setBounds (W - 14 - 270, 822, 100, 24);
     keepBox.setBounds (W - 14 - 166, 821, 166, 26);
 }
@@ -1326,7 +1369,7 @@ void BbEditor::refreshButtons()
     syncBtn.setToggleState (proc.isSync(), juce::dontSendNotification);
     const int idx = proc.selectedIndex();
     dragAll.active = idx >= 0 && proc.song.boxes[(size_t) idx].type != bb::BoxType::Empty;
-    dragAll.text = idx >= 0 && bb::isDropType (proc.song.boxes[(size_t) idx].type) ? "DRAG ALL LANES (SONG)" : "DRAG ALL LANES (BOX)";
+    dragAll.text = idx >= 0 && bb::isDropType (proc.song.boxes[(size_t) idx].type) && ! proc.dragSection ? "DRAG ALL LANES (SONG)" : "DRAG ALL LANES (BOX)";
     bool anyBreak = false;
     for (auto& b : proc.song.boxes) anyBreak = anyBreak || bb::isBreak (b.type);
     dragBreaks.active = anyBreak;
@@ -1334,6 +1377,7 @@ void BbEditor::refreshButtons()
     dragBreaks.repaint();
     startBar.setValue (proc.song.songStartBar, juce::dontSendNotification);
     keepBox.setSelectedId (proc.keepAliveMode + 1, juce::dontSendNotification);
+    dragBox.setSelectedId (proc.dragSection ? 2 : 1, juce::dontSendNotification);
     const bool showStart = proc.song.mode != bb::Mode::None;
     startBar.setVisible (showStart);
     startBarLbl.setVisible (showStart);

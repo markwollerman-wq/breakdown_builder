@@ -379,6 +379,19 @@ int main (int argc, char** argv)
             CHECK (mixCheckIndex (del) < 0 && del.bars == b0 - 8, "the mix check can be deleted");
             addMixCheck (del);
             CHECK (mixCheckIndex (del) == (int) del.boxes.size() - 1 && del.bars == b0, "and added back at the end");
+            {
+                // IN in the outro: the ticked lane stays to the last bar while the others strip out
+                Song so = s;
+                int oi = -1, ride = -1, hat = -1;
+                for (int i = 0; i < (int) so.boxes.size(); ++i) if (so.boxes[(size_t) i].type == BoxType::Outro) oi = i;
+                for (size_t i = 0; i < so.dropLanes.size(); ++i) { if (so.dropLanes[i].role == Role::Ride) ride = (int) i; if (so.dropLanes[i].role == Role::ClosedHat) hat = (int) i; }
+                setLaneIncluded (so, oi, ride, true);
+                const auto v = generateBox (so, oi);
+                const double lastBar = (so.boxes[(size_t) oi].len - 1) * 4.0;
+                bool rideLast = false, hatLast = false;
+                for (auto& n : v) { if (n.lane == ride && n.beat >= lastBar) rideLast = true; if (n.lane == hat && n.beat >= lastBar) hatLast = true; }
+                CHECK (oi >= 0 && rideLast && ! hatLast, "outro: IN Ride plays in the last bar, unticked Closed Hat has stripped out");
+            }
         }
         // learned mode: no kick lane in drops
         Song ls = s;
@@ -406,13 +419,72 @@ int main (int argc, char** argv)
             CHECK (brk >= 0 && breakKickRole (ls, brk) == Role::KickThird, "breakdown kicks go on the next drop's kick (Third)");
             mb.set ("kick", 0);
             CHECK (breakKickRole (ls, brk) == Role::Kick, "and back on Kick Primary");
+            // bass and mid bass: off-beats under the kick in every bar, whatever kick is chosen
+            auto laneIdx = [&] (Role r) { for (size_t i = 0; i < ls.dropLanes.size(); ++i) if (ls.dropLanes[i].role == r) return (int) i; return -1; };
+            for (int k = 0; k < 3; ++k)
+            {
+                mb.set ("kick", k);
+                const auto v = generateBox (ls, main);
+                bool offbeat = true;
+                for (auto& n : v) if (n.lane == laneIdx (Role::Bass) || n.lane == laneIdx (Role::MidBass)) offbeat = offbeat && std::abs (std::fmod (n.beat, 1.0) - 0.5) < 1e-6;
+                CHECK (countLane (v, laneIdx (Role::Bass)) == len * 4 && countLane (v, laneIdx (Role::MidBass)) == len * 4 && offbeat,
+                       "kick choice %d: Bass and Mid Bass on every off-beat", k);
+            }
+            mb.set ("kick", 0);
+            // IN: a lane the energy keeps out plays from bar 1
+            const int cow = laneIdx (Role::Cowbell);
+            mb.set ("energyAuto", 1);
+            mb.set ("energy", 40);
+            const int before = countLane (generateBox (ls, main), cow);
+            setLaneIncluded (ls, main, cow, true);
+            const auto vin = generateBox (ls, main);
+            double firstCow = 1e9;
+            for (auto& n : vin) if (n.lane == cow) firstCow = std::min (firstCow, n.beat);
+            CHECK (before == 0 && countLane (vin, cow) > 0 && firstCow < 4.0, "IN: Cowbell at 40%% energy plays from bar 1 (%d notes, was %d)", countLane (vin, cow), before);
+            setLaneMuted (ls, main, cow, true);
+            CHECK (countLane (generateBox (ls, main), cow) == 0, "M overrides IN");
+            setLaneMuted (ls, main, cow, false);
+            setLaneIncluded (ls, main, cow, false);
+            setLaneIncludedEverywhere (ls, cow, true);
+            int boxesIn = 0, drops = 0;
+            for (int i = 0; i < (int) ls.boxes.size(); ++i) if (ls.boxes[(size_t) i].type == BoxType::Drop) { ++drops; boxesIn += isLaneIncluded (ls, i, cow); }
+            CHECK (boxesIn == drops && drops > 0, "Include in every drop");
+            setLaneIncludedEverywhere (ls, cow, false);
+            mb.set ("energyAuto", 0);
+            // dice lanes: the line-up changes between rolls, the backbone stays
+            mb.set ("diceLanes", 1);
+            std::set<std::set<int>> lineups;
+            bool backbone = true;
+            for (int roll = 0; roll < 6; ++roll)
+            {
+                diceNew (mb);
+                const auto v = generateBox (ls, main);
+                std::set<int> lu;
+                for (auto& n : v) if (isDiceOptional (ls.dropLanes[(size_t) n.lane].role)) lu.insert (n.lane);
+                lineups.insert (lu);
+                backbone = backbone && countLane (v, laneIdx (Role::ClosedHat)) > 0 && countLane (v, laneIdx (Role::Kick)) > 0 && countLane (v, laneIdx (Role::Bass)) > 0;
+            }
+            CHECK (lineups.size() >= 4 && backbone, "Dice lanes: %zu different line-ups in 6 rolls, kick/bass/closed hat always there", lineups.size());
+            setLaneIncluded (ls, main, cow, true);
+            bool cowAlways = true;
+            for (int roll = 0; roll < 6; ++roll) { diceNew (mb); cowAlways = cowAlways && countLane (generateBox (ls, main), cow) > 0; }
+            CHECK (cowAlways, "Dice lanes never drops an IN lane");
+            setLaneIncluded (ls, main, cow, false);
+            mb.set ("diceLanes", 0);
             // older saved lane lists get the new kick lanes
             std::vector<DropLane> old;
-            for (auto& l : defaultDropLanes()) if (! isKickRole (l.role) || l.role == Role::Kick) old.push_back (l);
+            for (auto& l : defaultDropLanes()) if ((! isKickRole (l.role) && ! isBassRole (l.role)) || l.role == Role::Kick) old.push_back (l);
             old[0].name = "Kick";
             ensureKickLanes (old);
-            CHECK (old.size() == defaultDropLanes().size() && old[0].name == "Kick Primary" && old[1].role == Role::KickSecondary && old[3].role == Role::KickRolling,
-                   "older lane lists get the new kick lanes");
+            CHECK (old.size() == defaultDropLanes().size() && old[0].name == "Kick Primary" && old[1].role == Role::KickSecondary && old[3].role == Role::KickRolling
+                   && old[4].role == Role::Bass && old[5].role == Role::MidBass && old[4].note == 36 && old[5].note == 48,
+                   "v1.2 lane lists get the kick and bass lanes");
+            // a v1.3.0 list (kicks, no bass) gets the bass lanes right under the kicks
+            std::vector<DropLane> v130;
+            for (auto& l : defaultDropLanes()) if (! isBassRole (l.role)) v130.push_back (l);
+            ensureKickLanes (v130);
+            CHECK (v130.size() == defaultDropLanes().size() && v130[4].role == Role::Bass && v130[5].role == Role::MidBass && v130[6].role == Role::ClosedHat,
+                   "v1.3.0 lane lists get Bass and Mid Bass under the kicks");
         }
     }
 

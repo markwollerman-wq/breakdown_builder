@@ -665,10 +665,20 @@ juce::File BbProcessor::laneMidiForDrag (int lane)
     if (bb::isDropType (b.type))
     {
         if (lane < 0 || lane >= (int) song.dropLanes.size()) return {};
-        for (auto& n : bb::wholeSongDrops (song, opt)) if (n.lane == lane) notes.push_back (n);
         laneName = song.dropLanes[(size_t) lane].name;
-        name = "WholeSong " + laneName;
-        length = song.bars * 4.0;
+        if (dragSection)
+        {
+            // just this box, as a clip covering only its bars (like a breakdown)
+            for (auto& n : bb::generateBox (song, idx, opt)) if (n.lane == lane) notes.push_back (n);
+            name = juce::String (bb::typeName (b.type)) + " bar" + juce::String (b.start + 1) + " " + laneName;
+            length = b.len * 4.0;
+        }
+        else
+        {
+            for (auto& n : bb::wholeSongDrops (song, opt)) if (n.lane == lane) notes.push_back (n);
+            name = "WholeSong " + laneName;
+            length = song.bars * 4.0;
+        }
     }
     else if (bb::isBreak (b.type))
     {
@@ -689,8 +699,8 @@ juce::File BbProcessor::laneMidiForDrag (int lane)
     if (notes.empty()) { status = laneName + " has no notes here"; sendChangeMessage(); return {}; }
     auto f = writeMidi (name, { { laneName, notes } }, length, false);
     if (f.existsAsFile())
-        status = bb::isDropType (b.type) ? "Drop " + laneName + " at bar " + juce::String (song.songStartBar) + " - it covers the whole song"
-                                         : "Drop " + laneName + " at bar " + juce::String (song.songStartBar + b.start) + ", on the same track as the drop " + laneName;
+        status = bb::isDropType (b.type) && ! dragSection ? "Drop " + laneName + " at bar " + juce::String (song.songStartBar) + " - it covers the whole song"
+                                         : "Drop " + laneName + " at bar " + juce::String (song.songStartBar + b.start) + ", on your " + laneName + " track";
     sendChangeMessage();
     return f;
 }
@@ -702,6 +712,15 @@ juce::File BbProcessor::allLanesMidiForDrag()
     const auto& b = song.boxes[(size_t) idx];
     const auto opt = genOptions();
     std::vector<std::pair<juce::String, std::vector<bb::Note>>> tracks;
+    if (bb::isDropType (b.type) && dragSection)
+    {
+        tracks = unifiedTracks (bb::generateBox (song, idx, opt), {});
+        auto f = writeMidi (juce::String (bb::typeName (b.type)) + " bar" + juce::String (b.start + 1) + " AllLanes", tracks, b.len * 4.0, true);
+        status = "All lanes of this section (" + juce::String ((int) tracks.size()) + " tracks, same order as everything else): drop at bar "
+                 + juce::String (song.songStartBar + b.start) + " onto the first of your tracks";
+        sendChangeMessage();
+        return f;
+    }
     if (bb::isDropType (b.type))
     {
         tracks = unifiedTracks (bb::wholeSongDrops (song, opt), {});
@@ -865,6 +884,7 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     st.setProperty ("loop", looping.load(), nullptr);
     st.setProperty ("trackUnder", trackUnder.load(), nullptr);
     st.setProperty ("keepAlive", keepAliveMode, nullptr);
+    st.setProperty ("dragSection", dragSection, nullptr);
     juce::ValueTree boxes ("Boxes");
     for (auto& b : song.boxes)
     {
@@ -885,6 +905,9 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
         juce::StringArray sd;
         for (auto v : b.standard) sd.add (juce::String (v));
         x.setProperty ("std", sd.joinIntoString (","), nullptr);
+        juce::StringArray inc;
+        for (auto v : b.include) inc.add (juce::String (v));
+        x.setProperty ("inc", inc.joinIntoString (","), nullptr);
         for (auto& kv : b.s) x.setProperty ("s_" + juce::String (kv.first), kv.second, nullptr);
         for (auto& kv : b.locked)
         {
@@ -897,7 +920,7 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     }
     st.appendChild (boxes, nullptr);
     juce::ValueTree lanes ("Lanes");
-    lanes.setProperty ("kickLanes", 1, nullptr);   // v1.3 kick lanes are in this list
+    lanes.setProperty ("kickLanes", 2, nullptr);   // v1.3.1: kick and bass lanes are in this list
     for (auto& l : song.dropLanes)
     {
         juce::ValueTree x ("Lane");
@@ -969,6 +992,7 @@ void BbProcessor::setStateInformation (const void* data, int size)
         b.histPos = juce::jlimit (0, (int) b.hist.size() - 1, (int) x.getProperty ("histPos", 0));
         for (auto& t : juce::StringArray::fromTokens (x.getProperty ("muted").toString(), ",", "")) if (t.isNotEmpty()) b.muted.insert (t.getIntValue());
         for (auto& t : juce::StringArray::fromTokens (x.getProperty ("std").toString(), ",", "")) if (t.isNotEmpty()) b.standard.insert (t.getIntValue());
+        for (auto& t : juce::StringArray::fromTokens (x.getProperty ("inc").toString(), ",", "")) if (t.isNotEmpty()) b.include.insert (t.getIntValue());
         for (int i = 0; i < x.getNumProperties(); ++i)
         {
             const auto name = x.getPropertyName (i).toString();
@@ -996,7 +1020,7 @@ void BbProcessor::setStateInformation (const void* data, int size)
             l.enabled = x.getProperty ("enabled", true);
             s.dropLanes.push_back (l);
         }
-        if (! lanes.hasProperty ("kickLanes")) bb::ensureKickLanes (s.dropLanes);   // saved before v1.3
+        if ((int) lanes.getProperty ("kickLanes", 0) < 2) bb::ensureKickLanes (s.dropLanes);   // saved before v1.3.1
     }
     for (auto x : st.getChildWithName ("Shapes")) s.shapes.push_back ({ x.getProperty ("name").toString().toStdString(), x.getProperty ("bars").toString().toStdString() });
     bb::normalise (s);
@@ -1008,6 +1032,7 @@ void BbProcessor::setStateInformation (const void* data, int size)
     looping = (bool) st.getProperty ("loop", true);
     trackUnder = (bool) st.getProperty ("trackUnder", false);
     keepAliveMode = juce::jlimit (0, 1, (int) st.getProperty ("keepAlive", 0));
+    dragSection = (bool) st.getProperty ("dragSection", false);
     {
         const juce::ScopedLock sl (sampleLock);
         laneSamples.clear();

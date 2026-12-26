@@ -69,6 +69,7 @@ public:
     // Live skips MIDI tracks with no notes, which shifts every lane below. Empty lanes get a keep-alive so they always arrive:
     // 0 = a silent controller message (CC 20, does nothing), 1 = one tiny note (lowest key, velocity 1, 1 tick)
     int keepAliveMode = 0;
+    bool dragSection = false;   // drop boxes: false = whole song, true = just the selected box
 
     // ---- lane samples (key "brk:<lane>" or "drp:<uid>")
     bool loadLaneSample (const juce::String& key, const juce::File&, juce::String& error);

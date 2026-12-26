@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.3.0", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.3.1", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -135,7 +135,7 @@ int main (int argc, char** argv)
         double firstGen = 1e9;
         for (auto& n : notes) if (n.lane == bb::BK_Snare) firstGen = juce::jmin (firstGen, n.beat);
         check (std::abs (firstSnare - firstGen * 960.0) < 2, "a breakdown clip covers just the breakdown (it fills the gap in the drop clips)");
-        check (p.getStatus().contains ("at bar 25") && p.getStatus().contains ("same track"), "tells you where: " + p.getStatus());
+        check (p.getStatus().contains ("at bar 25") && p.getStatus().contains ("your Snare track"), "tells you where: " + p.getStatus());
         auto fa = p.allLanesMidiForDrag();
         auto ma = readMidi (fa);
         const auto breakNames = ma ? trackNames (*ma) : juce::StringArray();
@@ -153,7 +153,7 @@ int main (int argc, char** argv)
             if (nm == "Snare") snareNotes = countNoteOns (*ma->getTrack (t));
         }
         check (kickNotes == genKick && snareNotes == snare, "breakdown kick on the Kick Primary track (the next drop uses Primary), snare on the Snare track");
-        check (breakNames.size() > 4 && breakNames[0] == "Kick Primary" && breakNames[1] == "Kick Secondary" && breakNames[2] == "Kick Third" && breakNames[3] == "Rolling Kicks" && breakNames[4] == "Kick Thin",
+        check (breakNames.size() > 4 && breakNames[0] == "Kick Primary" && breakNames[1] == "Kick Secondary" && breakNames[2] == "Kick Third" && breakNames[3] == "Rolling Kicks" && breakNames[4] == "Kick Thin" && breakNames[5] == "Bass" && breakNames[6] == "Mid Bass",
                "kick tracks first: " + breakNames.joinIntoString (", ").substring (0, 70));
         {
             // switch the next drop to Rolling: the breakdown's kicks move to the Kick Third track
@@ -232,6 +232,40 @@ int main (int argc, char** argv)
         auto fs = p.allLanesMidiForDrag();
         auto ms = readMidi (fs);
         check (ms != nullptr && trackNames (*ms) == breakNames, "whole-song drops: the same " + juce::String (ms ? ms->getNumTracks() - 1 : 0) + " tracks in the same order as a breakdown");
+        {
+            // This section: just the selected drop box, as a clip covering only its bars
+            const auto& db = p.song.boxes[(size_t) drop];
+            p.dragSection = true;
+            int boxHats = 0;
+            double firstBoxHat = 1e9;
+            for (auto& n : bb::generateBox (p.song, drop, p.genOptions())) if (n.lane == hatLane) { ++boxHats; firstBoxHat = juce::jmin (firstBoxHat, n.beat); }
+            auto fsec = readMidi (p.laneMidiForDrag (hatLane));
+            double firstSec = 0;
+            check (fsec != nullptr && countNoteOns (*fsec->getTrack (0), &firstSec) == boxHats && boxHats > 0 && boxHats < hats && std::abs (firstSec - firstBoxHat * 960.0) < 2,
+                   "This section: the closed hat of just this drop (" + juce::String (boxHats) + " notes), from the box's first bar");
+            check (p.getStatus().contains ("at bar " + juce::String (p.song.songStartBar + db.start)), "and says where: " + p.getStatus());
+            // same notes as that part of the whole-song clip
+            std::multiset<long> whole, sec;
+            for (auto& n : bb::wholeSongDrops (p.song, p.genOptions()))
+                if (n.lane == hatLane && n.beat >= db.start * 4.0 - 1e-6 && n.beat < (db.start + db.len) * 4.0 - 1e-6) whole.insert (std::lround ((n.beat - db.start * 4.0) * 960.0) * 1000 + n.vel);
+            for (auto& n : bb::generateBox (p.song, drop, p.genOptions())) if (n.lane == hatLane) sec.insert (std::lround (n.beat * 960.0) * 1000 + n.vel);
+            check (whole == sec, "a section clip has the same notes as that part of the whole-song clip");
+            auto msec = readMidi (p.allLanesMidiForDrag());
+            bool inside = true;
+            for (int t = 1; msec && t < msec->getNumTracks(); ++t)
+                for (int i = 0; i < msec->getTrack (t)->getNumEvents(); ++i)
+                {
+                    const auto& m = msec->getTrack (t)->getEventPointer (i)->message;
+                    if (m.isNoteOn() && m.getTimeStamp() >= db.len * 4 * 960.0) inside = false;
+                }
+            check (msec != nullptr && trackNames (*msec) == breakNames && inside, "This section, all lanes: the same tracks in the same order, only this box's bars");
+            // the mix check too
+            p.selectedUid = p.song.boxes[(size_t) bb::mixCheckIndex (p.song)].uid;
+            auto mmc = readMidi (p.allLanesMidiForDrag());
+            check (mmc != nullptr && trackNames (*mmc) == breakNames && p.getStatus().contains ("at bar " + juce::String (p.song.songStartBar + 148)), "This section works on the mix check: " + p.getStatus());
+            p.selectedUid = db.uid;
+            p.dragSection = false;
+        }
         bool kickOnlyInMixCheck = true, kickFound = false, mixNotes = false;
         for (int t = 1; ms && t < ms->getNumTracks(); ++t)
         {
@@ -335,6 +369,9 @@ int main (int argc, char** argv)
         bb::setLaneStandardEverywhere (p.song, 1, true);
         p.song.boxes[(size_t) mainDrop].set ("hatStd", 1);
         std::swap (p.song.dropLanes[3], p.song.dropLanes[4]);
+        bb::setLaneIncluded (p.song, mainDrop, 12, true);
+        p.song.boxes[(size_t) mainDrop].set ("diceLanes", 1);
+        p.dragSection = true;
         p.songChanged();
         check (p.boxNotes (full).size() > 0 && b.hist.size() == 3, "dice history " + juce::String ((int) b.hist.size()) + " (was " + juce::String ((int) before) + " notes)");
     }
@@ -364,6 +401,9 @@ int main (int argc, char** argv)
                && ! p2.song.boxes[(size_t) p2.song.boxAtBar (100)].standard.empty(), "STD lanes restored");
         check (p2.hasTrackAudio(), "track audio reloaded from its file for previews");
         check (p2.keepAliveMode == p.keepAliveMode, "empty-lane setting restored");
+        check (p2.song.boxes[(size_t) p2.song.boxAtBar (100)].include == p.song.boxes[(size_t) p.song.boxAtBar (100)].include
+               && ! p2.song.boxes[(size_t) p2.song.boxAtBar (100)].include.empty() && p2.song.boxes[(size_t) p2.song.boxAtBar (100)].geti ("diceLanes") == 1
+               && p2.dragSection, "IN lanes, Dice lanes and the drag switch restored");
     }
 
     std::cout << "Learn live while Ableton plays" << std::endl;
@@ -422,6 +462,7 @@ int main (int argc, char** argv)
         check ((int) p.song.boxes.size() == n0 + 1 && p.song.boxes[3].type == bb::BoxType::Full, "added a filler and stretched it into a full breakdown");
         const int drop = p.song.boxAtBar (p.song.boxes[4].start + 2);
         p.selectedUid = p.song.boxes[(size_t) drop].uid;
+        p.dragSection = false;
         p.songChanged();
         auto f = p.laneMidiForDrag (0);
         auto mf = readMidi (f);

@@ -34,6 +34,11 @@ bool isLaneMuted (const Song&, int boxIndex, int lane);
 void setLaneMuted (Song&, int boxIndex, int lane, bool muted);
 // standard grooves for drop lanes (clap on 2 and 4 and so on): the dice leaves them alone
 bool isLaneStandard (const Song&, int boxIndex, int lane);
+bool isLaneIncluded (const Song&, int boxIndex, int lane);
+void setLaneIncluded (Song&, int boxIndex, int lane, bool on);
+void setLaneIncludedEverywhere (Song&, int lane, bool on);   // every drop box (not the mix check: it plays everything)
+// which optional lanes play in a drop box (the Dice lanes switch); empty set = the switch is off
+std::set<int> diceLaneChoice (const Song&, const Box&, double energy);   // drop lane indexes
 // which kick a breakdown's kicks belong to: the kick of the drop that comes next (Kick, KickSecondary or KickThird)
 Role breakKickRole (const Song&, int boxIndex);
 // the rolling hits between the beats, in 16ths: 0 all 16ths between, 1 classic, 2 gallop, 3 off-beat

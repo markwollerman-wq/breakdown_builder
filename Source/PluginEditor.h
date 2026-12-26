@@ -84,7 +84,7 @@ private:
         int lane;            // breakdown lane, or drop lane index
         juce::String name, key;
         int soloKey;
-        std::unique_ptr<juce::TextButton> mute, lock, solo, stdBtn;
+        std::unique_ptr<juce::TextButton> mute, lock, solo, stdBtn, inBtn;
         std::unique_ptr<DragOut> drag;
     };
     int rowAt (int y) const;
@@ -98,7 +98,7 @@ private:
     bool dropBox = false;
     int hoverRow = -1;
     std::unique_ptr<juce::FileChooser> chooser;
-    static constexpr int nameW = 272, headerH = 20;
+    static constexpr int nameW = 300, headerH = 20;
 };
 
 class LaneManager : public juce::Component
@@ -184,6 +184,8 @@ private:
     DragOut dragAll, dragBreaks;
     juce::Label keepLbl;
     juce::ComboBox keepBox;
+    juce::Label dragLbl;
+    juce::ComboBox dragBox;
     juce::Label status;
     bool updating = false;
 
