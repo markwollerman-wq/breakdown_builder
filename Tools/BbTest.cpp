@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.3.2", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.4.0", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -153,7 +153,7 @@ int main (int argc, char** argv)
             if (nm == "Snare") snareNotes = countNoteOns (*ma->getTrack (t));
         }
         check (kickNotes == genKick && snareNotes == snare, "breakdown kick on the Kick Primary track (the next drop uses Primary), snare on the Snare track");
-        check (breakNames.size() > 4 && breakNames[0] == "Kick Primary" && breakNames[1] == "Kick Secondary" && breakNames[2] == "Kick Third" && breakNames[3] == "Rolling Kicks" && breakNames[4] == "Kick Thin" && breakNames[5] == "Bass" && breakNames[6] == "Mid Bass",
+        check (breakNames.size() > 4 && breakNames[0] == "Kick Primary" && breakNames[1] == "Kick Secondary" && breakNames[2] == "Kick Third" && breakNames[3] == "Rolling Kicks" && breakNames[4] == "Kick Thin" && breakNames[5] == "Hardcore Stabs" && breakNames[6] == "Bass" && breakNames[7] == "Mid Bass",
                "kick tracks first: " + breakNames.joinIntoString (", ").substring (0, 70));
         {
             // switch the next drop to Rolling: the breakdown's kicks move to the Kick Third track
@@ -524,6 +524,38 @@ int main (int argc, char** argv)
         be->select (pv.song.boxes[(size_t) pv.song.boxAtBar (15)].uid);
         pump (150);
         snapshot (*ed, outDir.getChildFile ("screenshot_smallmini.png"));
+        {
+            // a mini breakdown with every lane listed and Hardcore Stabs IN by default
+            int mini = -1;
+            for (int i = 0; i < (int) pv.song.boxes.size(); ++i) if (pv.song.boxes[(size_t) i].type == bb::BoxType::SmallMini && pv.song.boxes[(size_t) i].start > 100) { mini = i; break; }
+            int hc = -1;
+            for (int i = 0; i < (int) pv.song.dropLanes.size(); ++i) if (pv.song.dropLanes[(size_t) i].role == bb::Role::HardcoreStab) hc = i;
+            int sc = -1;
+            for (int i = 0; i < (int) pv.song.dropLanes.size(); ++i) if (pv.song.dropLanes[(size_t) i].role == bb::Role::Stab) sc = i;
+            bb::setLaneIncluded (pv.song, mini, bb::kNumBreakLanes + sc, true);
+            be->select (pv.song.boxes[(size_t) mini].uid);
+            be->selectLane (bb::kNumBreakLanes + sc, false);
+            pump (150);
+            snapshot (*ed, outDir.getChildFile ("screenshot_mini_lanes.png"));
+            // dragging all lanes of the mini: the stabs land on the Hardcore Stabs and Screech Stab tracks
+            auto mm = readMidi (pv.allLanesMidiForDrag());
+            int hcNotes = 0, scNotes = 0;
+            for (int t = 1; mm && t < mm->getNumTracks(); ++t)
+            {
+                juce::String nm;
+                for (int i = 0; i < mm->getTrack (t)->getNumEvents(); ++i)
+                {
+                    const auto& m = mm->getTrack (t)->getEventPointer (i)->message;
+                    if (m.isTrackNameEvent()) nm = m.getTextFromTextMetaEvent();
+                }
+                if (nm == "Hardcore Stabs") hcNotes = countNoteOns (*mm->getTrack (t));
+                if (nm == "Screech Stab") scNotes = countNoteOns (*mm->getTrack (t));
+            }
+            check (hcNotes > 0 && scNotes > 0, "mini breakdown drag: Hardcore Stabs (" + juce::String (hcNotes) + ") and Screech Stab (" + juce::String (scNotes) + ") on their own tracks");
+            auto ms = readMidi (pv.laneMidiForDrag (bb::kNumBreakLanes + hc));
+            check (ms != nullptr && countNoteOns (*ms->getTrack (0)) == hcNotes, "single-lane drag of Hardcore Stabs from the mini");
+            be->selectLane (-1, false);
+        }
         be->showLaneManager (true);
         be->select (pv.song.boxes[(size_t) pv.song.boxAtBar (100)].uid);
         pump (150);

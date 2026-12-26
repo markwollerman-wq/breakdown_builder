@@ -35,6 +35,15 @@ void setLaneMuted (Song&, int boxIndex, int lane, bool muted);
 // standard grooves for drop lanes (clap on 2 and 4 and so on): the dice leaves them alone
 bool isLaneStandard (const Song&, int boxIndex, int lane);
 bool isLaneIncluded (const Song&, int boxIndex, int lane);
+// breakdowns list every lane: 0..kNumBreakLanes-1 are the breakdown engine's own lanes, kNumBreakLanes + i is drop lane i
+// (only the drop lanes the engine doesn't cover: not the kicks, snare, clap, toms, hats, crash)
+int numBreakRows (const Song&);
+bool isExtraBreakLane (const Song&, int lane);
+Role breakRowRole (const Song&, int lane);
+std::string breakRowName (const Song&, int lane);
+std::vector<int> breakRowOrder (const Song&);            // the order shown, matching the tracks in Ableton
+bool defaultBreakIn (Role, BoxType);                      // IN by default (Hardcore Stabs in minis)
+void setBreakLaneIncludedEverywhere (Song&, int lane, bool on);
 // the lane panel: one lane's own settings in a box
 const LaneSet* laneSetFor (const Song&, int boxIndex, int lane);   // nullptr = follows the box
 LaneSet& editLaneSet (Song&, int boxIndex, int lane);

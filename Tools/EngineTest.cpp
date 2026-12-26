@@ -566,20 +566,116 @@ int main (int argc, char** argv)
                 CHECK (bApplied == breaks - 1, "ALL BREAKS reaches every other breakdown (%d)", bApplied);
                 for (int i = 0; i < (int) ls.boxes.size(); ++i) resetLaneSet (ls, i, BK_Snare);
             }
+            {
+                // Hardcore Stabs in drops: sparse at low energy, more at high energy
+                const int hc = laneIdx (Role::HardcoreStab);
+                mb.set ("energyAuto", 1);
+                setLaneIncluded (ls, main, hc, true);
+                mb.set ("energy", 40);
+                int low = 0, high = 0;
+                for (int roll = 0; roll < 8; ++roll) { diceNew (mb); low += countLane (generateBox (ls, main), hc); }
+                mb.set ("energy", 100);
+                for (int roll = 0; roll < 8; ++roll) { diceNew (mb); high += countLane (generateBox (ls, main), hc); }
+                CHECK (low > 0 && high > low, "Hardcore Stabs: sparse at 40%% energy (%d), busier at 100%% (%d)", low, high);
+                setLaneIncluded (ls, main, hc, false);
+                mb.set ("energyAuto", 0);
+                // breakdowns list every lane; Hardcore Stabs are IN by default in minis
+                const auto order = breakRowOrder (ls);
+                int hcRow = -1, extras = 0;
+                for (size_t i = 0; i < order.size(); ++i) { if (order[i] == kNumBreakLanes + hc) hcRow = (int) i; extras += order[i] >= kNumBreakLanes; }
+                CHECK (order[0] == BK_Kick && order[1] == BK_KickThin && hcRow == 2 && extras > 8, "breakdown rows: kick, kick thin, Hardcore Stabs, ... (%zu rows, %d extra)", order.size(), extras);
+                int mini = -1, fullB = -1;
+                for (int i = 0; i < (int) ls.boxes.size(); ++i)
+                {
+                    if (ls.boxes[(size_t) i].type == BoxType::SmallMini && mini < 0) mini = i;
+                    if (ls.boxes[(size_t) i].type == BoxType::Full) fullB = i;
+                }
+                const int hcLane = kNumBreakLanes + hc;
+                CHECK (isLaneIncluded (ls, mini, hcLane) && ! isLaneIncluded (ls, fullB, hcLane), "Hardcore Stabs IN by default in a small mini, not in a full breakdown");
+                const auto mv = generateBox (ls, mini);
+                CHECK (countLane (mv, hcLane) > 0, "small mini: Hardcore Stabs play (%d hits)", countLane (mv, hcLane));
+                // stabs land where the breakdown hits
+                std::set<long> engine;
+                for (auto& n : mv) if (n.lane < kNumBreakLanes) engine.insert (std::lround (n.beat * 4.0));
+                bool onAccent = true;
+                for (auto& n : mv) if (n.lane == hcLane) onAccent = onAccent && (engine.count (std::lround (n.beat * 4.0)) || n.beat < 0.01);
+                CHECK (onAccent, "small mini: the stabs land on the breakdown's hits");
+                setLaneIncluded (ls, mini, hcLane, false);
+                CHECK (countLane (generateBox (ls, mini), hcLane) == 0 && ! isLaneIncluded (ls, mini, hcLane), "unticking IN takes them out");
+                setLaneIncluded (ls, mini, hcLane, true);
+                // a full breakdown with Screech Stab and Ride ticked: they follow the shape, quiet in the gaps
+                const int sc = kNumBreakLanes + laneIdx (Role::Stab), rd = kNumBreakLanes + laneIdx (Role::Ride), bs = kNumBreakLanes + laneIdx (Role::Bass);
+                setLaneIncluded (ls, fullB, sc, true);
+                setLaneIncluded (ls, fullB, rd, true);
+                setLaneIncluded (ls, fullB, bs, true);
+                const auto fv = generateBox (ls, fullB);
+                std::vector<int> busyBar ((size_t) ls.boxes[(size_t) fullB].len, 0), rideBar ((size_t) ls.boxes[(size_t) fullB].len, 0);
+                std::vector<double> kickBeats;
+                int bassOk = 0, bassN = 0;
+                for (auto& n : fv)
+                {
+                    const int bar = std::min ((int) (n.beat / 4.0), (int) busyBar.size() - 1);
+                    if (n.lane < kNumBreakLanes && n.lane != BK_Riser && n.lane != BK_RevCrash && n.lane != BK_Down && n.lane != BK_Crash) busyBar[(size_t) bar]++;
+                    if (n.lane == rd && std::fmod (n.beat, 4.0) >= 1.0) rideBar[(size_t) bar]++;   // a hit in a bar's first beat can carry over from the bar before
+                    if (n.lane == BK_Kick || n.lane == BK_KickThin) kickBeats.push_back (n.beat);
+                }
+                for (auto& n : fv) if (n.lane == bs) { ++bassN; for (double k : kickBeats) if (std::abs (n.beat - k - 0.5) < 1e-6) { ++bassOk; break; } }
+                bool rideFollows = true;
+                for (size_t i = 0; i < busyBar.size(); ++i) if (busyBar[i] == 0 && rideBar[i] > 0) rideFollows = false;
+                CHECK (countLane (fv, sc) > 0 && countLane (fv, rd) > 0 && rideFollows, "full breakdown: IN Screech Stab (%d) and Ride (%d) play, silent where the breakdown is silent (%d)", countLane (fv, sc), countLane (fv, rd), (int) rideFollows);
+                CHECK (bassN > 0 && bassOk == bassN, "full breakdown: IN Bass on the off-beat after each breakdown kick (%d)", bassN);
+                // comes in at bar 30 for the stab
+                auto& lsc = editLaneSet (ls, fullB, sc);
+                lsc.entry = 30;
+                double first = 1e9;
+                for (auto& n : generateBox (ls, fullB)) if (n.lane == sc) first = std::min (first, n.beat);
+                CHECK (first >= 29 * 4.0 - 1e-6, "breakdown IN lane: Comes In At bar 30");
+                resetLaneSet (ls, fullB, sc);
+                // mute works on an extra lane
+                setLaneMuted (ls, fullB, rd, true);
+                CHECK (countLane (generateBox (ls, fullB), rd) == 0, "M mutes an IN lane in a breakdown");
+                setLaneMuted (ls, fullB, rd, false);
+                for (int l : { sc, rd, bs }) setLaneIncluded (ls, fullB, l, false);
+            }
+            {
+                // clean MIDI: no two notes on one lane and pitch overlap or start within 1/48 beat, none shorter than a 64th unless the next hit is sooner
+                bool clean = true;
+                int checked = 0;
+                Song all = ls;
+                for (auto& bx : all.boxes) bx.set ("humanize", 100);
+                for (int i = 0; i < (int) all.boxes.size(); ++i)
+                {
+                    auto v = generateBox (all, i);
+                    std::sort (v.begin(), v.end(), [] (const Note& x, const Note& y) { return x.lane != y.lane ? x.lane < y.lane : x.note != y.note ? x.note < y.note : x.beat < y.beat; });
+                    for (size_t k = 0; k + 1 < v.size(); ++k)
+                        if (v[k].lane == v[k + 1].lane && v[k].note == v[k + 1].note)
+                        {
+                            ++checked;
+                            const double gap = v[k + 1].beat - v[k].beat;
+                            if (gap < 1.0 / 48.0 - 1e-9 || v[k].beat + v[k].len > v[k + 1].beat - 1.0 / 960.0 + 1e-9) clean = false;
+                            if (v[k].len < std::min (1.0 / 16.0, gap - 2.0 / 960.0) - 1e-9) clean = false;
+                        }
+                }
+                CHECK (clean && checked > 1000, "clean MIDI at full humanise: no overlaps, no near-duplicates, no tiny notes (%d note pairs)", checked);
+            }
             // older saved lane lists get the new kick lanes
             std::vector<DropLane> old;
-            for (auto& l : defaultDropLanes()) if ((! isKickRole (l.role) && ! isBassRole (l.role)) || l.role == Role::Kick) old.push_back (l);
+            for (auto& l : defaultDropLanes()) if ((! isKickRole (l.role) && ! isBassRole (l.role) && l.role != Role::HardcoreStab) || l.role == Role::Kick) old.push_back (l);
             old[0].name = "Kick";
             ensureKickLanes (old);
             CHECK (old.size() == defaultDropLanes().size() && old[0].name == "Kick Primary" && old[1].role == Role::KickSecondary && old[3].role == Role::KickRolling
-                   && old[4].role == Role::Bass && old[5].role == Role::MidBass && old[4].note == 36 && old[5].note == 48,
-                   "v1.2 lane lists get the kick and bass lanes");
+                   && old[4].role == Role::HardcoreStab && old[5].role == Role::Bass && old[6].role == Role::MidBass && old[5].note == 36 && old[6].note == 48,
+                   "v1.2 lane lists get the kick, Hardcore Stabs and bass lanes");
             // a v1.3.0 list (kicks, no bass) gets the bass lanes right under the kicks
             std::vector<DropLane> v130;
-            for (auto& l : defaultDropLanes()) if (! isBassRole (l.role)) v130.push_back (l);
+            for (auto& l : defaultDropLanes()) if (! isBassRole (l.role) && l.role != Role::HardcoreStab) v130.push_back (l);
             ensureKickLanes (v130);
-            CHECK (v130.size() == defaultDropLanes().size() && v130[4].role == Role::Bass && v130[5].role == Role::MidBass && v130[6].role == Role::ClosedHat,
-                   "v1.3.0 lane lists get Bass and Mid Bass under the kicks");
+            CHECK (v130.size() == defaultDropLanes().size() && v130[4].role == Role::HardcoreStab && v130[5].role == Role::Bass && v130[6].role == Role::MidBass && v130[7].role == Role::ClosedHat,
+                   "v1.3.0 lane lists get Hardcore Stabs, Bass and Mid Bass under the kicks");
+            std::vector<DropLane> v131;
+            for (auto& l : defaultDropLanes()) if (l.role != Role::HardcoreStab) v131.push_back (l);
+            ensureKickLanes (v131);
+            CHECK (v131[4].role == Role::HardcoreStab && v131[5].role == Role::Bass, "v1.3.1 lane lists get Hardcore Stabs between the kicks and the bass");
         }
     }
 

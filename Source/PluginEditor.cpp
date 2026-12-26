@@ -484,8 +484,17 @@ void LaneGrid::rebuild()
                 }
             }
             else
-                for (int i = 0; i < bb::kNumBreakLanes; ++i)
-                    rows.push_back ({ i, juce::String (bb::breakLaneName (i)), BbProcessor::breakKey (i), BbProcessor::laneKeyBreak (i), {}, {}, {}, {}, {}, {} });
+                for (int i : bb::breakRowOrder (proc.song))
+                {
+                    if (i < bb::kNumBreakLanes)
+                        rows.push_back ({ i, juce::String (bb::breakLaneName (i)), BbProcessor::breakKey (i), BbProcessor::laneKeyBreak (i), {}, {}, {}, {}, {}, {} });
+                    else
+                    {
+                        // a drop lane: empty in this breakdown unless ticked IN; same sound and sample as in the drops
+                        const auto& l = proc.song.dropLanes[(size_t) (i - bb::kNumBreakLanes)];
+                        rows.push_back ({ i, juce::String (l.name), BbProcessor::dropKey (l.uid), BbProcessor::laneKeyDrop (l.uid), {}, {}, {}, {}, {}, {} });
+                    }
+                }
         }
     }
     for (auto& r : rows)
@@ -536,6 +545,18 @@ void LaneGrid::rebuild()
                 };
                 addAndMakeVisible (*r.inBtn);
             }
+        }
+        else if (bb::isExtraBreakLane (proc.song, lane))
+        {
+            r.inBtn = std::make_unique<juce::TextButton> ("IN");
+            r.inBtn->setTooltip ("Include this lane in this breakdown: it follows the breakdown's shape (quiet in its pauses, busier in its build). Pick the lane for Comes In At, Density, Pitch and its own dice. Right-click the name for every breakdown");
+            r.inBtn->onClick = [this, lane]
+            {
+                const int idx = proc.selectedIndex();
+                bb::setLaneIncluded (proc.song, idx, lane, ! bb::isLaneIncluded (proc.song, idx, lane));
+                ed.edited();
+            };
+            addAndMakeVisible (*r.inBtn);
         }
         r.drag = std::make_unique<DragOut> ("", [this, lane] { return proc.laneMidiForDrag (lane); });
         r.drag->setTooltip (dropBox ? (proc.dragSection ? "Drag this lane of this section into Ableton at the box's first bar" : "Drag this lane into Ableton: one clip for the whole song (drops only), drop it at bar 1")
@@ -698,6 +719,12 @@ void LaneGrid::laneMenu (int i)
         m.addItem (5, "Include (IN) in every drop");
         m.addItem (6, "Back to auto in every drop");
     }
+    else if (bb::isExtraBreakLane (proc.song, lane))
+    {
+        m.addSectionHeader (name + " in breakdowns");
+        m.addItem (7, "Include (IN) in every breakdown");
+        m.addItem (8, "Out of every breakdown");
+    }
     juce::Component::SafePointer<LaneGrid> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [safe, key, name, lane] (int r)
     {
@@ -713,6 +740,13 @@ void LaneGrid::laneMenu (int i)
         {
             bb::setLaneIncludedEverywhere (safe->proc.song, lane, r == 5);
             safe->ed.setStatus (name + (r == 5 ? " plays in every drop" : " comes in with the energy again in every drop"));
+            safe->ed.edited();
+            return;
+        }
+        if (r == 7 || r == 8)
+        {
+            bb::setBreakLaneIncludedEverywhere (safe->proc.song, lane, r == 7);
+            safe->ed.setStatus (name + (r == 7 ? " plays in every breakdown, following each one's shape" : " is out of every breakdown"));
             safe->ed.edited();
             return;
         }
@@ -1199,7 +1233,7 @@ void BbEditor::selectLane (int lane, bool drop)
     lanes.repaint();
     if (lane >= 0)
     {
-        const juce::String nm = drop ? juce::String (proc.song.dropLanes[(size_t) lane].name) : juce::String (bb::breakLaneName (lane));
+        const juce::String nm = drop ? juce::String (proc.song.dropLanes[(size_t) lane].name) : juce::String (bb::breakRowName (proc.song, lane));
         setStatus (nm + ": set it up on its own in the lane panel (bottom left). Right-click a lane name for samples and more");
     }
 }
@@ -1424,7 +1458,7 @@ void BbEditor::changeListenerCallback (juce::ChangeBroadcaster*)
         // keep the picked lane while it still makes sense for the selected box
         const int idx = proc.selectedIndex();
         const bool drop = idx >= 0 && bb::isDropType (proc.song.boxes[(size_t) idx].type);
-        const int n = drop ? (int) proc.song.dropLanes.size() : bb::kNumBreakLanes;
+        const int n = drop ? (int) proc.song.dropLanes.size() : bb::numBreakRows (proc.song);
         if (selLane >= 0 && (idx < 0 || drop != selLaneDrop || selLane >= n || proc.song.boxes[(size_t) idx].type == bb::BoxType::Empty)) selLane = -1;
     }
     lanes.rebuild();
@@ -1576,7 +1610,7 @@ void LanePanel::refresh()
     {
         stdLane = drop && bb::isLaneStandard (proc.song, idx, ed.selLane);
         locked = bb::isLaneLocked (proc.song, idx, ed.selLane);
-        const juce::String nm = drop ? juce::String (proc.song.dropLanes[(size_t) ed.selLane].name) : juce::String (bb::breakLaneName (ed.selLane));
+        const juce::String nm = drop ? juce::String (proc.song.dropLanes[(size_t) ed.selLane].name) : juce::String (bb::breakRowName (proc.song, ed.selLane));
         title.setText ("LANE: " + nm.toUpperCase(), juce::dontSendNotification);
         title.setColour (juce::Label::textColourId, red.brighter (0.3f));
     }
@@ -1605,7 +1639,8 @@ void LanePanel::refresh()
     en (knobs[kDensity], active && ! stdLane);      en (labels[kDensity], active && ! stdLane);
     en (knobs[kLevel], active);                     en (labels[kLevel], active);
     en (knobs[kPitch], active);                     en (labels[kPitch], active);
-    en (entry, active && dropLike);                 en (entryLbl, active && dropLike);
+    const bool entryOk = dropLike || (! drop && ed.selLane >= bb::kNumBreakLanes);   // breakdowns: only the IN lanes (the engine lanes keep their own timing)
+    en (entry, active && entryOk);                  en (entryLbl, active && entryOk);
     en (dice, active && ! stdLane && ! locked);
     en (back, active && ! stdLane && ! locked && l.histPos > 0);
     en (fwd, active && ! stdLane && ! locked && l.histPos + 1 < (int) l.hist.size());

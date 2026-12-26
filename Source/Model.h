@@ -41,7 +41,7 @@ BoxType breakTypeForLength (int bars);   // 1-3 Small mini, 4-6 Mini, 7-12 Fille
 // ---------------------------------------------------------------- sound roles and lanes
 enum class Role { Kick, KickThin, Snare, Clap, Toms, ClosedHat, OpenHat, Ride, GhostSnare, Rim, Shaker, Conga, Cowbell,
                   Tambourine, MetalHit, Crash, Impact, Stab, Riser, RevCrash, Downlifter,
-                  KickSecondary, KickThird, KickRolling, Bass, MidBass, Count };
+                  KickSecondary, KickThird, KickRolling, Bass, MidBass, HardcoreStab, Count };
 inline bool isKickRole (Role r) { return r == Role::Kick || r == Role::KickSecondary || r == Role::KickThird || r == Role::KickRolling; }
 inline bool isBassRole (Role r) { return r == Role::Bass || r == Role::MidBass; }
 inline bool isMarkerRole (Role r) { return r == Role::Crash || r == Role::Impact || r == Role::Toms || r == Role::Riser || r == Role::RevCrash || r == Role::Downlifter; }
@@ -123,7 +123,8 @@ struct Box
     std::vector<uint32_t> hist;        // dice history
     int histPos = 0;
     std::set<int> muted;               // lanes muted in this box
-    std::set<int> include;             // drop lanes (by uid) ticked IN: they play in this box whatever the energy or tier
+    std::set<int> include;             // lanes ticked IN (drops: by uid; breakdowns: 1000 + uid): they play in this box whatever the energy or tier
+    std::set<int> notIncluded;         // breakdowns: lanes that are IN by default here (Hardcore Stabs in minis) but were unticked
     std::set<int> standard;            // drop lanes (by uid) playing their standard groove: the dice leaves them alone
     std::map<int, std::vector<Note>> locked;   // lanes locked: their notes are kept as they are
     std::map<int, LaneSet> laneSets;   // lane panel settings (drop lanes by uid, breakdown lanes by index)

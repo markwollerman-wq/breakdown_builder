@@ -57,9 +57,9 @@ BoxType breakTypeForLength (int bars)
 
 static const char* kRoleNames[(int) Role::Count] = { "Kick", "Kick Thin", "Snare", "Clap", "Toms", "Closed Hat", "Open Hat", "Ride", "Ghost Snare", "Rim",
                                                      "Shaker", "Conga/Bongo", "Cowbell", "Tambourine", "Metal Hit", "Crash", "Impact", "Screech Stab",
-                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass", "Mid Bass" };
+                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass", "Mid Bass", "Hardcore Stabs" };
 static const char* kRoleIds[(int) Role::Count] = { "kick", "kickthin", "snare", "clap", "toms", "chat", "ohat", "ride", "ghost", "rim", "shaker", "conga",
-                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass" };
+                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab" };
 const char* roleName (Role r) { return kRoleNames[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 const char* roleId (Role r) { return kRoleIds[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 Role roleFromId (const std::string& s)
@@ -111,19 +111,22 @@ void ensureKickLanes (std::vector<DropLane>& v)
         v.insert (v.begin(), k);
         kickAt = 0;
     }
-    int at = kickAt + 1;
-    while (at < (int) v.size() && (isKickRole (v[(size_t) at].role) || isBassRole (v[(size_t) at].role))) ++at;
-    for (Role r : { Role::KickSecondary, Role::KickThird, Role::KickRolling, Role::Bass, Role::MidBass })
+    // each missing lane goes right after the last lane that comes before it in this order
+    static const Role order[] = { Role::Kick, Role::KickSecondary, Role::KickThird, Role::KickRolling, Role::HardcoreStab, Role::Bass, Role::MidBass };
+    for (int k = 1; k < (int) (sizeof (order) / sizeof (order[0])); ++k)
     {
+        const Role r = order[k];
         bool has = false;
         for (auto& l : v) has = has || l.role == r;
         if (has) continue;
+        int at = kickAt + 1;
+        for (int i = 0; i < (int) v.size(); ++i)
+            for (int j = 0; j < k; ++j) if (v[(size_t) i].role == order[j]) at = std::max (at, i + 1);
         DropLane l;
         l.uid = ++maxUid; l.name = roleName (r); l.role = r;
         if (r == Role::Bass) l.note = 36;      // C1
         if (r == Role::MidBass) l.note = 48;   // C2
         v.insert (v.begin() + std::min (at, (int) v.size()), l);
-        ++at;
     }
 }
 

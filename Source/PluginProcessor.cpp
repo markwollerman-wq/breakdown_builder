@@ -143,6 +143,14 @@ void BbProcessor::rebuildEvents()
             key = laneKeyDrop (l.uid);
             skey = dropKey (l.uid);
         }
+        else if (n.lane >= bb::kNumBreakLanes)
+        {
+            // a drop lane ticked IN in a breakdown: its own sound and sample
+            const auto& l = song.dropLanes[(size_t) (n.lane - bb::kNumBreakLanes)];
+            role = l.role;
+            key = laneKeyDrop (l.uid);
+            skey = dropKey (l.uid);
+        }
         else
         {
             role = bb::breakLaneRole (n.lane);
@@ -603,12 +611,28 @@ juce::File BbProcessor::writeMidi (const juce::String& name, const std::vector<s
     };
     auto addNotes = [&] (juce::MidiMessageSequence& seq, const std::vector<bb::Note>& notes)
     {
+        // in ticks, per pitch: one note per tick, and each note off before the next note on the same pitch starts
+        struct T { double on, off; int note, vel; };
+        std::vector<T> ts;
         for (auto& n : notes)
         {
-            const double on = std::round (n.beat * tpq), off = on + juce::jmax (1.0, std::round (n.len * tpq) - 1.0);
-            seq.addEvent (juce::MidiMessage::noteOn (1, n.note, (juce::uint8) juce::jlimit (1, 127, n.vel)), on);
-            seq.addEvent (juce::MidiMessage::noteOff (1, n.note), off);
+            const double on = juce::jmax (0.0, std::round (n.beat * tpq));
+            ts.push_back ({ on, on + juce::jmax (1.0, std::round (n.len * tpq) - 1.0), n.note, juce::jlimit (1, 127, n.vel) });
         }
+        std::sort (ts.begin(), ts.end(), [] (const T& a, const T& b) { return a.note != b.note ? a.note < b.note : a.on < b.on; });
+        std::vector<T> clean;
+        for (auto& t : ts)
+        {
+            if (! clean.empty() && clean.back().note == t.note && std::abs (clean.back().on - t.on) < 0.5) { clean.back().vel = juce::jmax (clean.back().vel, t.vel); continue; }
+            if (! clean.empty() && clean.back().note == t.note && clean.back().off >= t.on) clean.back().off = juce::jmax (clean.back().on + 1.0, t.on - 1.0);
+            clean.push_back (t);
+        }
+        for (auto& t : clean)
+        {
+            seq.addEvent (juce::MidiMessage::noteOn (1, t.note, (juce::uint8) t.vel), t.on);
+            seq.addEvent (juce::MidiMessage::noteOff (1, t.note), t.off);
+        }
+        seq.sort();
         seq.updateMatchedPairs();
     };
     if (multi)
@@ -682,10 +706,15 @@ juce::File BbProcessor::laneMidiForDrag (int lane)
     }
     else if (bb::isBreak (b.type))
     {
-        if (lane < 0 || lane >= bb::kNumBreakLanes) return {};
+        if (lane < 0 || lane >= bb::numBreakRows (song)) return {};
         // a breakdown clip covers only the breakdown, so it drops into the gap the drop clips leave, on the same tracks
         for (auto& n : bb::generateBox (song, idx, opt)) if (n.lane == lane) notes.push_back (n);
-        laneName = bb::breakLaneName (lane);
+        laneName = juce::String (bb::breakRowName (song, lane));
+        if (lane >= bb::kNumBreakLanes)
+        {
+            const auto& dl = song.dropLanes[(size_t) (lane - bb::kNumBreakLanes)];
+            for (auto& n : notes) n.note = juce::jlimit (0, 127, dl.note + (n.note - bb::kBaseNote));
+        }
         if (lane == bb::BK_Kick)
         {
             // breakdown kicks belong to the kick of the drop that comes next
@@ -805,6 +834,15 @@ std::vector<std::pair<juce::String, std::vector<bb::Note>>> BbProcessor::unified
         if (dropToTrack.count (n.lane)) tracks[(size_t) dropToTrack[n.lane]].second.push_back (n);
     for (auto n : breakNotes)
     {
+        if (n.lane >= bb::kNumBreakLanes)
+        {
+            // a drop lane ticked IN in a breakdown goes on that lane's own track
+            const int d = n.lane - bb::kNumBreakLanes;
+            if (! dropToTrack.count (d)) continue;
+            n.note = juce::jlimit (0, 127, song.dropLanes[(size_t) d].note + (n.note - bb::kBaseNote));
+            tracks[(size_t) dropToTrack[d]].second.push_back (n);
+            continue;
+        }
         int t = breakToTrack[n.lane];
         if (n.lane == bb::BK_Kick)
         {
@@ -905,9 +943,11 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
         juce::StringArray sd;
         for (auto v : b.standard) sd.add (juce::String (v));
         x.setProperty ("std", sd.joinIntoString (","), nullptr);
-        juce::StringArray inc;
+        juce::StringArray inc, ninc;
         for (auto v : b.include) inc.add (juce::String (v));
+        for (auto v : b.notIncluded) ninc.add (juce::String (v));
         x.setProperty ("inc", inc.joinIntoString (","), nullptr);
+        x.setProperty ("ninc", ninc.joinIntoString (","), nullptr);
         for (auto& kv : b.s) x.setProperty ("s_" + juce::String (kv.first), kv.second, nullptr);
         for (auto& kv : b.locked)
         {
@@ -938,7 +978,7 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     }
     st.appendChild (boxes, nullptr);
     juce::ValueTree lanes ("Lanes");
-    lanes.setProperty ("kickLanes", 2, nullptr);   // v1.3.1: kick and bass lanes are in this list
+    lanes.setProperty ("kickLanes", 3, nullptr);   // v1.4.0: kick, Hardcore Stabs and bass lanes are in this list
     for (auto& l : song.dropLanes)
     {
         juce::ValueTree x ("Lane");
@@ -1011,6 +1051,7 @@ void BbProcessor::setStateInformation (const void* data, int size)
         for (auto& t : juce::StringArray::fromTokens (x.getProperty ("muted").toString(), ",", "")) if (t.isNotEmpty()) b.muted.insert (t.getIntValue());
         for (auto& t : juce::StringArray::fromTokens (x.getProperty ("std").toString(), ",", "")) if (t.isNotEmpty()) b.standard.insert (t.getIntValue());
         for (auto& t : juce::StringArray::fromTokens (x.getProperty ("inc").toString(), ",", "")) if (t.isNotEmpty()) b.include.insert (t.getIntValue());
+        for (auto& t : juce::StringArray::fromTokens (x.getProperty ("ninc").toString(), ",", "")) if (t.isNotEmpty()) b.notIncluded.insert (t.getIntValue());
         for (int i = 0; i < x.getNumProperties(); ++i)
         {
             const auto name = x.getPropertyName (i).toString();
@@ -1052,7 +1093,7 @@ void BbProcessor::setStateInformation (const void* data, int size)
             l.enabled = x.getProperty ("enabled", true);
             s.dropLanes.push_back (l);
         }
-        if ((int) lanes.getProperty ("kickLanes", 0) < 2) bb::ensureKickLanes (s.dropLanes);   // saved before v1.3.1
+        if ((int) lanes.getProperty ("kickLanes", 0) < 3) bb::ensureKickLanes (s.dropLanes);   // saved before v1.4.0
     }
     for (auto x : st.getChildWithName ("Shapes")) s.shapes.push_back ({ x.getProperty ("name").toString().toStdString(), x.getProperty ("bars").toString().toStdString() });
     bb::normalise (s);

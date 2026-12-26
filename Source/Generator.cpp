@@ -509,6 +509,7 @@ Tier tierFor (Role r, int style)
         case (int) Role::Cowbell:    return { 3, groove ? 0.6 : 0.8 };
         case (int) Role::MetalHit:   return { 3, ind ? 0.4 : 0.6 };
         case (int) Role::Stab:       return { 3, 0.5 };
+        case (int) Role::HardcoreStab: return { 3, 0.5 };
         case (int) Role::Snare:      return { 2, 0.85 };
         default:               return { 0, 0.0 };
     }
@@ -578,6 +579,7 @@ std::vector<Hit> standardBar (Role r, int bar, bool hat16)
         case (int) Role::Crash:      if (bar % 4 == 0) steps ({ 0 }, 112, 1.0); break;
         case (int) Role::Impact:     if (bar == 0) steps ({ 0 }, 120, 2.0); break;
         case (int) Role::Stab:       if (bar % 2 == 0) steps ({ 6 }, 108, 0.5); break;
+        case (int) Role::HardcoreStab: if (bar % 2 == 0) steps ({ 0, 10 }, 112, 0.25); break;
         case (int) Role::Bass:       steps ({ 2, 6, 10, 14 }, 110, 0.25); break;
         case (int) Role::MidBass:    steps ({ 2, 6, 10, 14 }, 104, 0.25); break;
         case (int) Role::Riser:      if (bar % 8 == 4) steps ({ 0 }, 96, 16.0); break;
@@ -686,6 +688,27 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
         if (r == Role::Toms)
         {
             // toms only in fills (see below)
+        }
+        if (r == Role::HardcoreStab)
+        {
+            // hardcore kick stabs: a hit on the 1 every 4 bars at low energy, more stab rhythms as energy rises
+            if (! forceIn && (stabs <= 0.0 || e < t.thr || b.type == BoxType::IntroFull)) continue;
+            for (int bar = 0; bar < b.len; ++bar)
+            {
+                const int gbar = c.groupOffset + bar;
+                if (! outro && ! forceIn && gbar < t.tier * rate) continue;
+                if (outro && ! inTick && bar >= b.len / 2) continue;
+                Rng pr (mix32 (b.seed, (uint32_t) gbar * 53u + (uint32_t) lane.uid));
+                const double busy = std::clamp ((e - 0.5) * 2.0, 0.0, 1.0) * std::max (stabs, forceIn ? 0.4 : 0.0) * 1.6;
+                if (gbar % 4 == 0) o.add (L, bar * 4.0, 118, 0.25, note);
+                static const std::vector<std::vector<int>> rhythms { { 10 }, { 3, 6 }, { 10, 14 }, { 6, 7 }, { 13, 14, 15 }, { 2, 10 } };
+                if (pr.uni() < busy)
+                {
+                    const auto& rh = rhythms[(size_t) pr.range (0, (int) rhythms.size() - 1)];
+                    for (int st : rh) o.add (L, bar * 4.0 + st * 0.25, 100 + pr.range (0, 18), 0.25, note);
+                }
+            }
+            continue;
         }
         if (r == Role::Stab)
         {
@@ -843,7 +866,7 @@ void genMixCheck (Out& o, const Song& song, const Box& b)
         }
         const bool std = variation <= 0.0 || b.standard.count (lane.uid) > 0;
         const bool marker = r == Role::Crash || r == Role::Impact || r == Role::Toms || r == Role::Riser || r == Role::RevCrash || r == Role::Downlifter
-                            || r == Role::Stab || r == Role::MetalHit || r == Role::KickThin;
+                            || r == Role::Stab || r == Role::HardcoreStab || r == Role::MetalHit || r == Role::KickThin;
         Rng lr (std ? mix32 ((uint32_t) lane.uid * 977u, 5u) : mix32 (b.seed, (uint32_t) lane.uid * 7u + 3u));
         for (int bar = 0; bar < b.len; ++bar)
         {
@@ -989,6 +1012,167 @@ std::string fullLayout (const Song& song, int index, const GenOptions&)
     return writeLayout (b, rng);
 }
 
+// ---------------------------------------------------------------- breakdowns: the drop lanes ticked IN
+int numBreakRows (const Song& song) { return kNumBreakLanes + (int) song.dropLanes.size(); }
+
+static int engineLaneForRole (Role r)
+{
+    for (int l = 0; l < kNumBreakLanes; ++l) if (breakLaneRole (l) == r) return l;
+    return -1;
+}
+
+bool isExtraBreakLane (const Song& song, int lane)
+{
+    const int d = lane - kNumBreakLanes;
+    if (d < 0 || d >= (int) song.dropLanes.size()) return false;
+    const Role r = song.dropLanes[(size_t) d].role;
+    return ! isKickRole (r) && engineLaneForRole (r) < 0;
+}
+
+Role breakRowRole (const Song& song, int lane)
+{
+    if (lane >= 0 && lane < kNumBreakLanes) return breakLaneRole (lane);
+    const int d = lane - kNumBreakLanes;
+    return d >= 0 && d < (int) song.dropLanes.size() ? song.dropLanes[(size_t) d].role : Role::Snare;
+}
+
+std::string breakRowName (const Song& song, int lane)
+{
+    if (lane >= 0 && lane < kNumBreakLanes) return breakLaneName (lane);
+    const int d = lane - kNumBreakLanes;
+    return d >= 0 && d < (int) song.dropLanes.size() ? song.dropLanes[(size_t) d].name : std::string ("?");
+}
+
+std::vector<int> breakRowOrder (const Song& song)
+{
+    // the same order as the tracks: the kick block (the engine's one kick lane), Kick Thin, then every drop lane
+    // (engine lanes where the engine covers that sound), then the breakdown-only sounds
+    std::vector<int> out;
+    std::set<int> shown;
+    bool kickDone = false;
+    for (int i = 0; i < (int) song.dropLanes.size(); ++i)
+    {
+        const auto& dl = song.dropLanes[(size_t) i];
+        if (! dl.enabled) continue;
+        if (isKickRole (dl.role))
+        {
+            if (! kickDone) { out.push_back (BK_Kick); out.push_back (BK_KickThin); shown.insert (BK_Kick); shown.insert (BK_KickThin); kickDone = true; }
+            continue;
+        }
+        const int el = engineLaneForRole (dl.role);
+        if (el >= 0) { if (! shown.count (el)) { out.push_back (el); shown.insert (el); } }
+        else out.push_back (kNumBreakLanes + i);
+    }
+    for (int l = 0; l < kNumBreakLanes; ++l) if (! shown.count (l)) out.push_back (l);
+    return out;
+}
+
+bool defaultBreakIn (Role r, BoxType t) { return r == Role::HardcoreStab && (t == BoxType::SmallMini || t == BoxType::Mini); }
+
+static void genBreakExtras (Out& o, const Song& song, int index)
+{
+    const Box& b = song.boxes[(size_t) index];
+    const double total = b.len * 4.0;
+    // the breakdown's shape, from what the engine wrote: hits per 16th, busyness per bar
+    std::vector<int> grid ((size_t) b.len * 16 + 1, 0);
+    std::vector<double> kicks;
+    for (auto& n : o.v)
+    {
+        if (n.lane == BK_Riser || n.lane == BK_RevCrash || n.lane == BK_Down || n.lane == BK_Crash || n.lane >= kNumBreakLanes) continue;
+        const int st = std::clamp ((int) std::lround (n.beat * 4.0), 0, (int) grid.size() - 1);
+        grid[(size_t) st] += 1 + (n.vel > 100 ? 1 : 0);
+        if (n.lane == BK_Kick || n.lane == BK_KickThin) kicks.push_back (n.beat);
+    }
+    std::vector<double> barBusy ((size_t) b.len, 0.0);
+    double maxBusy = 0.0;
+    for (int bar = 0; bar < b.len; ++bar)
+    {
+        for (int st = 0; st < 16; ++st) barBusy[(size_t) bar] += grid[(size_t) (bar * 16 + st)] > 0 ? 1.0 : 0.0;
+        maxBusy = std::max (maxBusy, barBusy[(size_t) bar]);
+    }
+    auto activeNear = [&] (int st)
+    {
+        // the breakdown is playing within a beat of this 16th (so pauses and the gap before the drop stay quiet)
+        for (int d = -4; d <= 2; ++d)
+        {
+            const int q = st + d;
+            if (q >= 0 && q < (int) grid.size() && grid[(size_t) q] > 0) return true;
+        }
+        return false;
+    };
+    for (int li = 0; li < (int) song.dropLanes.size(); ++li)
+    {
+        const auto& dl = song.dropLanes[(size_t) li];
+        const int lane = kNumBreakLanes + li;
+        if (! dl.enabled || ! isExtraBreakLane (song, lane)) continue;
+        const int key = 1000 + dl.uid;
+        const bool in = defaultBreakIn (dl.role, b.type) ? ! b.notIncluded.count (key) : b.include.count (key) > 0;
+        if (! in) continue;
+        const Role r = dl.role;
+        Rng lr (mix32 (b.seed ^ ((uint32_t) dl.uid * 2654435761u), (uint32_t) dl.uid * 191u + 17u));
+        if (isBassRole (r))
+        {
+            // bass under the breakdown's kick hits: the off-beat after each kick
+            for (double k : kicks)
+                if (k + 0.5 < total - 1e-6) o.add (lane, k + 0.5, r == Role::Bass ? 110 : 104, 0.25, kBaseNote);
+            continue;
+        }
+        const bool stab = r == Role::Stab || r == Role::HardcoreStab || r == Role::Impact || r == Role::MetalHit;
+        for (int bar = 0; bar < b.len; ++bar)
+        {
+            if (maxBusy <= 0.0) break;
+            const double a = barBusy[(size_t) bar] / maxBusy;
+            if (a <= 0.0 && ! stab) continue;
+            std::vector<std::pair<double, int>> cand;   // (beat in box, velocity)
+            if (stab)
+            {
+                // stabs land on the breakdown's accents (8th-note hits), busier where the breakdown is busier
+                for (int st = 0; st < 16; st += 2)
+                {
+                    const int q = bar * 16 + st;
+                    if (grid[(size_t) q] > 0) cand.push_back ({ q * 0.25, 104 + std::min (20, grid[(size_t) q] * 6) });
+                }
+                if (cand.empty() && a > 0.0 && activeNear (bar * 16)) cand.push_back ({ bar * 4.0, 110 });
+            }
+            else
+                for (auto& h : standardBar (r, bar, true))
+                {
+                    const int q = bar * 16 + (int) std::lround (h.beat * 4.0);
+                    if (activeNear (q)) cand.push_back ({ bar * 4.0 + h.beat, h.vel });
+                }
+            if (stab)
+            {
+                // a few accents per bar: more where the breakdown is busier and in the last bar; the last hit before the drop always
+                if (cand.empty()) continue;
+                const bool lastBar = bar == b.len - 1;
+                int n = (int) std::lround (1.0 + a * 2.0) + (lastBar ? 1 : 0);
+                n = std::min (n, (int) cand.size());
+                std::vector<bool> take (cand.size(), false);
+                if (lastBar) { take.back() = true; --n; }
+                for (int k = 0; k < n; ++k)
+                {
+                    double tot = 0.0;
+                    for (size_t i = 0; i < cand.size(); ++i) if (! take[i]) tot += cand[i].second - 90.0;
+                    double pick = lr.uni() * tot;
+                    for (size_t i = 0; i < cand.size(); ++i)
+                    {
+                        if (take[i]) continue;
+                        pick -= cand[i].second - 90.0;
+                        if (pick <= 0.0) { take[i] = true; break; }
+                    }
+                }
+                for (size_t i = 0; i < cand.size(); ++i)
+                    if (take[i]) o.add (lane, cand[i].first, std::clamp ((int) std::lround (cand[i].second * (0.85 + 0.15 * a)), 40, 127), 0.25, kBaseNote);
+                continue;
+            }
+            const double keep = 0.35 + 0.65 * a;
+            for (auto& cnd : cand)
+                if (lr.uni() < keep)
+                    o.add (lane, cnd.first, std::clamp ((int) std::lround (cnd.second * (0.8 + 0.2 * a)), 40, 127), 0.25, kBaseNote);
+        }
+    }
+}
+
 static std::vector<Note> generateRaw (const Song& song, int index, const GenOptions& opt)
 {
     Out o;
@@ -1032,6 +1216,7 @@ static std::vector<Note> generateRaw (const Song& song, int index, const GenOpti
         case BoxType::MixCheck: genMixCheck (o, song, b); break;
         case BoxType::Empty: break;
     }
+    if (isBreak (b.type)) genBreakExtras (o, song, index);
     std::sort (o.v.begin(), o.v.end(), [] (const Note& x, const Note& y) { return x.beat < y.beat || (! (y.beat < x.beat) && x.lane < y.lane); });
     return o.v;
 }
@@ -1040,12 +1225,18 @@ static std::vector<Note> generateRaw (const Song& song, int index, const GenOpti
 static int laneKey (const Song& song, const Box& b, int lane)
 {
     if (isDropType (b.type)) return lane >= 0 && lane < (int) song.dropLanes.size() ? song.dropLanes[(size_t) lane].uid : -1;
+    if (lane >= kNumBreakLanes) { const int d = lane - kNumBreakLanes; return d < (int) song.dropLanes.size() ? 1000 + song.dropLanes[(size_t) d].uid : -1; }
     return lane;
 }
 
 static int laneOfKey (const Song& song, const Box& b, int key)
 {
-    if (! isDropType (b.type)) return key >= 0 && key < kNumBreakLanes ? key : -1;
+    if (! isDropType (b.type))
+    {
+        if (key >= 0 && key < kNumBreakLanes) return key;
+        for (size_t i = 0; i < song.dropLanes.size(); ++i) if (1000 + song.dropLanes[i].uid == key) return kNumBreakLanes + (int) i;
+        return -1;
+    }
     for (size_t i = 0; i < song.dropLanes.size(); ++i) if (song.dropLanes[i].uid == key) return (int) i;
     return -1;
 }
@@ -1114,11 +1305,11 @@ static std::vector<Note> generateCore (const Song& song, int index, const GenOpt
             v.erase (std::remove_if (v.begin(), v.end(), [&] (const Note& n) { return n.lane == lane; }), v.end());
             for (auto& n : alt) if (n.lane == lane) v.push_back (n);
         }
-        if (dropLike && ls.entry > 1)
+        if ((dropLike || (isBreak (b.type) && lane >= kNumBreakLanes)) && ls.entry > 1)
             v.erase (std::remove_if (v.begin(), v.end(), [&] (const Note& n) { return n.lane == lane && n.beat < (ls.entry - 1) * 4.0 - 1e-6; }), v.end());
         if (! std) applyDensity (v, lane, ls.density, b.seed ^ ls.seed);
     }
-    const int nLanes = isDropType (b.type) ? (int) song.dropLanes.size() : kNumBreakLanes;
+    const int nLanes = isDropType (b.type) ? (int) song.dropLanes.size() : numBreakRows (song);
     for (int lane = 0; lane < nLanes; ++lane)
     {
         const int key = laneKey (song, b, lane);
@@ -1136,10 +1327,46 @@ static std::vector<Note> generateCore (const Song& song, int index, const GenOpt
     return v;
 }
 
+// clean MIDI: per lane and pitch, hits closer than 1/48 beat are one hit (the louder stays), every note ends
+// at least 1 tick (1/960 beat) before the next note on that pitch, and no note is shorter than a 64th unless
+// the next hit comes sooner than that
+static void cleanUpNotes (std::vector<Note>& v)
+{
+    constexpr double tick = 1.0 / 960.0, same = 1.0 / 48.0, minLen = 1.0 / 16.0;
+    std::sort (v.begin(), v.end(), [] (const Note& x, const Note& y)
+    {
+        if (x.lane != y.lane) return x.lane < y.lane;
+        if (x.note != y.note) return x.note < y.note;
+        return x.beat < y.beat;
+    });
+    std::vector<Note> out;
+    out.reserve (v.size());
+    for (auto& n : v)
+    {
+        if (! out.empty() && out.back().lane == n.lane && out.back().note == n.note && n.beat - out.back().beat < same)
+        {
+            if (n.vel > out.back().vel) { out.back().vel = n.vel; out.back().len = std::max (out.back().len, n.len); }
+            continue;
+        }
+        out.push_back (n);
+    }
+    for (size_t i = 0; i < out.size(); ++i)
+    {
+        Note& n = out[i];
+        n.len = std::max (n.len, minLen);
+        if (i + 1 < out.size() && out[i + 1].lane == n.lane && out[i + 1].note == n.note)
+            n.len = std::min (n.len, out[i + 1].beat - n.beat - 2.0 * tick);   // 2 ticks so rounding to the file's grid still leaves a gap
+        n.len = std::max (n.len, tick);
+    }
+    std::sort (out.begin(), out.end(), [] (const Note& x, const Note& y) { return x.beat < y.beat || (! (y.beat < x.beat) && x.lane < y.lane); });
+    v.swap (out);
+}
+
 std::vector<Note> generateBox (const Song& song, int index, const GenOptions& opt)
 {
     std::vector<Note> v = generateCore (song, index, opt);
     if (v.empty()) return v;
+
     const Box& b = song.boxes[(size_t) index];
     for (auto& kv : b.laneSets)
     {
@@ -1153,6 +1380,7 @@ std::vector<Note> generateBox (const Song& song, int index, const GenOptions& op
                 n.note = std::clamp (n.note + ls.pitch, 0, 127);
             }
     }
+    cleanUpNotes (v);
     return v;
 }
 
@@ -1310,19 +1538,40 @@ void setLaneStandard (Song& song, int boxIndex, int lane, bool on)
 
 bool isLaneIncluded (const Song& song, int boxIndex, int lane)
 {
-    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size() || lane < 0 || lane >= (int) song.dropLanes.size()) return false;
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return false;
     const Box& b = song.boxes[(size_t) boxIndex];
+    if (isBreak (b.type))
+    {
+        if (! isExtraBreakLane (song, lane)) return false;
+        const int key = laneKey (song, b, lane);
+        return defaultBreakIn (breakRowRole (song, lane), b.type) ? ! b.notIncluded.count (key) : b.include.count (key) > 0;
+    }
+    if (lane < 0 || lane >= (int) song.dropLanes.size()) return false;
     return isDropType (b.type) && b.include.count (song.dropLanes[(size_t) lane].uid) > 0;
 }
 
 void setLaneIncluded (Song& song, int boxIndex, int lane, bool on)
 {
-    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size() || lane < 0 || lane >= (int) song.dropLanes.size()) return;
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return;
     Box& b = song.boxes[(size_t) boxIndex];
+    if (isBreak (b.type))
+    {
+        if (! isExtraBreakLane (song, lane)) return;
+        const int key = laneKey (song, b, lane);
+        if (defaultBreakIn (breakRowRole (song, lane), b.type)) { if (on) b.notIncluded.erase (key); else b.notIncluded.insert (key); }
+        else { if (on) b.include.insert (key); else b.include.erase (key); }
+        return;
+    }
+    if (lane < 0 || lane >= (int) song.dropLanes.size()) return;
     if (! isDropType (b.type) || b.type == BoxType::MixCheck) return;
     const int uid = song.dropLanes[(size_t) lane].uid;
     if (on) b.include.insert (uid);
     else b.include.erase (uid);
+}
+
+void setBreakLaneIncludedEverywhere (Song& song, int lane, bool on)
+{
+    for (int i = 0; i < (int) song.boxes.size(); ++i) if (isBreak (song.boxes[(size_t) i].type)) setLaneIncluded (song, i, lane, on);
 }
 
 void setLaneIncludedEverywhere (Song& song, int lane, bool on)
