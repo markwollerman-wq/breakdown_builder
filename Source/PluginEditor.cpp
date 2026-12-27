@@ -836,6 +836,31 @@ void LaneManager::rebuild()
         r.note->setTextBoxStyle (juce::Slider::TextBoxLeft, false, 70, 22);
         r.note->setTooltip ("MIDI note this lane writes. C3 (60) plays a Simpler at the sample's own pitch");
         r.note->onValueChange = [this, idxOf, t = r.note.get()] { const int k = idxOf(); if (k >= 0) { proc.song.dropLanes[(size_t) k].note = (int) t->getValue(); ed.edited(); } };
+        r.note->setEnabled (! lanes[(size_t) i].followsKey);
+        r.keyTgl = std::make_unique<juce::ToggleButton> ("Key");
+        r.keyTgl->setToggleState (lanes[(size_t) i].followsKey, juce::dontSendNotification);
+        r.keyTgl->setColour (juce::ToggleButton::tickColourId, red);
+        r.keyTgl->setTooltip ("Follows the song key: the note is the key's root in the octave on the right (Bass G1, Mid Bass G2, Screech G3 in G), and its patterns stay in the scale");
+        r.keyOct = std::make_unique<juce::ComboBox>();
+        for (int o = -1; o <= 6; ++o) r.keyOct->addItem ("Oct " + juce::String (o), o + 2);
+        r.keyOct->setSelectedId (lanes[(size_t) i].keyOctave + 2, juce::dontSendNotification);
+        r.keyOct->setEnabled (lanes[(size_t) i].followsKey);
+        auto keyChanged = [this, idxOf, tg = r.keyTgl.get(), oc = r.keyOct.get(), nt = r.note.get()]
+        {
+            const int k = idxOf();
+            if (k < 0) return;
+            auto& l = proc.song.dropLanes[(size_t) k];
+            l.followsKey = tg->getToggleState();
+            l.keyOctave = oc->getSelectedId() - 2;
+            bb::applyKey (proc.song);
+            oc->setEnabled (l.followsKey);
+            nt->setEnabled (! l.followsKey);
+            nt->setValue (l.note, juce::dontSendNotification);
+            nt->updateText();
+            ed.edited();
+        };
+        r.keyTgl->onClick = keyChanged;
+        r.keyOct->onChange = keyChanged;
         r.up = std::make_unique<juce::TextButton> ("^");
         r.up->onClick = [this, idxOf] { const int k = idxOf(); if (k > 0) { std::swap (proc.song.dropLanes[(size_t) k], proc.song.dropLanes[(size_t) k - 1]); rebuild(); ed.edited (true); } };
         r.down = std::make_unique<juce::TextButton> ("v");
@@ -843,6 +868,7 @@ void LaneManager::rebuild()
         r.del = std::make_unique<juce::TextButton> ("x");
         r.del->onClick = [this, idxOf] { const int k = idxOf(); if (k >= 0) { proc.song.dropLanes.erase (proc.song.dropLanes.begin() + k); rebuild(); ed.edited (true); } };
         for (juce::Component* c : { (juce::Component*) r.on.get(), (juce::Component*) r.name.get(), (juce::Component*) r.role.get(), (juce::Component*) r.note.get(),
+                                    (juce::Component*) r.keyTgl.get(), (juce::Component*) r.keyOct.get(),
                                     (juce::Component*) r.up.get(), (juce::Component*) r.down.get(), (juce::Component*) r.del.get() })
             content.addAndMakeVisible (c);
         rows.push_back (std::move (r));
@@ -857,7 +883,7 @@ void LaneManager::paint (juce::Graphics& g)
     g.setColour (red);
     g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 6.0f, 1.4f);
     g.setFont (wfont (13.0f, true));
-    g.drawText ("DROP LANES  -  on/off, name, sound type, MIDI note, order", juce::Rectangle<int> (12, 6, getWidth() - 24, 20), juce::Justification::centredLeft);
+    g.drawText ("DROP LANES  -  on/off, name, sound type, MIDI note (or follows the song key), order", juce::Rectangle<int> (12, 6, getWidth() - 24, 20), juce::Justification::centredLeft);
 }
 
 void LaneManager::resized()
@@ -872,7 +898,9 @@ void LaneManager::resized()
         r.on->setBounds (4, y, 26, 24);
         r.name->setBounds (34, y, 180, 24);
         r.role->setBounds (220, y, 170, 24);
-        r.note->setBounds (396, y, 160, 24);
+        r.note->setBounds (396, y, 150, 24);
+        r.keyTgl->setBounds (552, y, 56, 24);
+        r.keyOct->setBounds (610, y, 80, 24);
         r.up->setBounds (w - 96, y, 28, 24);
         r.down->setBounds (w - 64, y, 28, 24);
         r.del->setBounds (w - 32, y, 28, 24);
@@ -1055,6 +1083,30 @@ BbEditor::BbEditor (BbProcessor& p)
     };
     addAndMakeVisible (dragLbl);
     addAndMakeVisible (dragBox);
+    keyLbl.setText ("KEY", juce::dontSendNotification);
+    keyLbl.setFont (wfont (11.0f, true));
+    keyLbl.setColour (juce::Label::textColourId, grey);
+    keyLbl.setJustificationType (juce::Justification::centredRight);
+    static const char* keyNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    for (int k = 0; k < 12; ++k) keyBox.addItem (keyNames[k], k + 1);
+    scaleBox.addItem ("Minor", 1);
+    scaleBox.addItem ("Major", 2);
+    scaleBox.addItem ("Phrygian", 3);
+    keyBox.setTooltip ("The song key: Bass, Mid Bass and Screech Stab play its root (G1, G2, G3 in G). Learning a track detects it");
+    scaleBox.setTooltip ("The scale: pattern jumps on the key lanes stay in it");
+    auto keyEdit = [this]
+    {
+        proc.song.key = keyBox.getSelectedId() - 1;
+        proc.song.scale = scaleBox.getSelectedId() - 1;
+        bb::applyKey (proc.song);
+        setStatus ("Key: " + juce::String (bb::keyName (proc.song.key, proc.song.scale)) + " - Bass, Mid Bass and Screech Stab follow it");
+        edited (true);
+    };
+    keyBox.onChange = keyEdit;
+    scaleBox.onChange = keyEdit;
+    addAndMakeVisible (keyLbl);
+    addAndMakeVisible (keyBox);
+    addAndMakeVisible (scaleBox);
 
     setSize (W, H);   // last: resized() needs every component
     proc.addChangeListener (this);
@@ -1152,6 +1204,9 @@ void BbEditor::resized()
     lanesBtn.setBounds (W - 14 - 110, y, 110, h);
     status.setBounds (14, 816, W - 28 - 570, 36);
     dragLbl.setBounds (W - 14 - 560, 822, 100, 24);
+    keyLbl.setBounds (722, 14, 36, 24);
+    keyBox.setBounds (762, 13, 62, 26);
+    scaleBox.setBounds (828, 13, 104, 26);
     dragBox.setBounds (W - 14 - 456, 821, 150, 26);
     keepLbl.setBounds (W - 14 - 270, 822, 100, 24);
     keepBox.setBounds (W - 14 - 166, 821, 166, 26);
@@ -1188,18 +1243,25 @@ void BbEditor::layoutPanel()
     if (anyKnob) cy = ky + 96 + 16;
     int col = 0;
     const int cw = 136;
+    // rows of three; squeezed (down to 31 px) when there are many, so they stay above the lane panel
+    int nCombos = shapeBtn.isVisible() ? 1 : 0;
+    for (auto& c : ctls) nCombos += c.box != nullptr ? 1 : 0;
+    const int nRows = (nCombos + 2) / 3;
+    const int room = (kLeft.getBottom() - 98) - cy;
+    const int pitch = nRows > 0 ? juce::jlimit (31, 40, room / nRows) : 40;
+    const int lblH = pitch >= 38 ? 13 : 11, boxH = pitch - lblH - 3;
     for (auto& c : ctls)
         if (c.box != nullptr)
         {
             const int x = x0 + col * (cw + 6);
-            c.label->setBounds (x, cy, cw, 13);
-            c.box->setBounds (x, cy + 13, cw, 24);
-            if (++col == 3) { col = 0; cy += 40; }
+            c.label->setBounds (x, cy, cw, lblH);
+            c.box->setBounds (x, cy + lblH, cw, boxH);
+            if (++col == 3) { col = 0; cy += pitch; }
         }
     if (shapeBtn.isVisible())
     {
         const int x = x0 + col * (cw + 6);
-        shapeBtn.setBounds (x, cy + 12, cw, 25);
+        shapeBtn.setBounds (x, cy + lblH, cw, boxH);
     }
     lanePanel.setBounds (kLeft.getX() + 6, kLeft.getBottom() - 94, kLeft.getWidth() - 12, 88);
     for (int i = 0; i < (int) emptyBtns.size(); ++i)
@@ -1268,9 +1330,16 @@ void BbEditor::buildPanel()
     const int idx = proc.selectedIndex();
     const int uid = idx >= 0 ? proc.song.boxes[(size_t) idx].uid : -1;
     const auto type = idx >= 0 ? proc.song.boxes[(size_t) idx].type : bb::BoxType::Empty;
-    if (uid == builtFor && type == builtType) return;
+    // the Screech Riser settings only show when its lane is IN in this box
+    bool srIn = false;
+    if (idx >= 0)
+        for (int li = 0; li < (int) proc.song.dropLanes.size(); ++li)
+            if (proc.song.dropLanes[(size_t) li].role == bb::Role::ScreechRiser)
+                srIn = srIn || bb::isLaneIncluded (proc.song, idx, bb::isDropType (type) ? li : bb::kNumBreakLanes + li);
+    if (uid == builtFor && type == builtType && srIn == builtSr) return;
     builtFor = uid;
     builtType = type;
+    builtSr = srIn;
     for (auto& c : ctls) { removeChildComponent (c.label.get()); if (c.box) removeChildComponent (c.box.get()); if (c.knob) removeChildComponent (c.knob.get()); }
     ctls.clear();
     for (auto& b : emptyBtns) removeChildComponent (b.get());
@@ -1294,6 +1363,7 @@ void BbEditor::buildPanel()
     {
         for (auto& pd : bb::paramsFor (type))
         {
+            if (pd.key.rfind ("sr", 0) == 0 && ! srIn) continue;
             Ctl c;
             c.key = pd.key;
             c.label = std::make_unique<juce::Label>();
@@ -1442,6 +1512,8 @@ void BbEditor::refreshButtons()
     startBar.setValue (proc.song.songStartBar, juce::dontSendNotification);
     keepBox.setSelectedId (proc.keepAliveMode + 1, juce::dontSendNotification);
     dragBox.setSelectedId (proc.dragSection ? 2 : 1, juce::dontSendNotification);
+    keyBox.setSelectedId (proc.song.key + 1, juce::dontSendNotification);
+    scaleBox.setSelectedId (proc.song.scale + 1, juce::dontSendNotification);
     const bool showStart = proc.song.mode != bb::Mode::None;
     startBar.setVisible (showStart);
     startBarLbl.setVisible (showStart);
@@ -1568,6 +1640,14 @@ LanePanel::LanePanel (BbEditor& e, BbProcessor& p) : ed (e), proc (p)
     entryLbl.setFont (wfont (10.5f, true));
     entryLbl.setColour (juce::Label::textColourId, grey);
     addAndMakeVisible (entryLbl);
+    rateLbl.setText ("Rate", juce::dontSendNotification);
+    rateLbl.setFont (wfont (10.5f, true));
+    rateLbl.setColour (juce::Label::textColourId, grey);
+    addAndMakeVisible (rateLbl);
+    for (auto* t : { "Standard", "1/4", "8ths off-beat", "1/8", "1/16", "1/32" }) rate.addItem (t, rate.getNumItems() + 1);
+    rate.setTooltip ("How often this lane hits: Standard = its standard groove (Open Hat: every off-beat). Or a fixed grid; the note length follows it");
+    rate.onChange = [this, edit] { if (! updating) edit ([this] (bb::LaneSet& l) { l.rate = juce::jmax (0, rate.getSelectedId() - 1); }); };
+    addAndMakeVisible (rate);
     entry.setTooltip ("Auto: energy and build-up decide. Bar n: this lane comes in at that bar of the box, whatever the energy");
     entry.onChange = [this, edit] { if (! updating) edit ([this] (bb::LaneSet& l) { l.entry = juce::jmax (0, entry.getSelectedId() - 1); }); };
     addAndMakeVisible (entry);
@@ -1630,6 +1710,7 @@ void LanePanel::refresh()
     entry.addItem ("Auto", 1);
     for (int i = 1; i <= juce::jmin (b.len, 64); ++i) entry.addItem ("Bar " + juce::String (i), i + 1);
     entry.setSelectedId (juce::jlimit (0, b.len, l.entry) + 1, juce::dontSendNotification);
+    rate.setSelectedId (l.rate + 1, juce::dontSendNotification);
     diceLbl.setText (l.hist.empty() ? juce::String ("-") : juce::String (l.histPos + 1) + "/" + juce::String ((int) l.hist.size()), juce::dontSendNotification);
     const bool hasVar = bb::hasParam (b.type, "variation");
     auto en = [] (juce::Component& c, bool on) { c.setEnabled (on); c.setAlpha (on ? 1.0f : 0.35f); };
@@ -1641,6 +1722,7 @@ void LanePanel::refresh()
     en (knobs[kPitch], active);                     en (labels[kPitch], active);
     const bool entryOk = dropLike || (! drop && ed.selLane >= bb::kNumBreakLanes);   // breakdowns: only the IN lanes (the engine lanes keep their own timing)
     en (entry, active && entryOk);                  en (entryLbl, active && entryOk);
+    en (rate, active && entryOk);                   en (rateLbl, active && entryOk);
     en (dice, active && ! stdLane && ! locked);
     en (back, active && ! stdLane && ! locked && l.histPos > 0);
     en (fwd, active && ! stdLane && ! locked && l.histPos + 1 < (int) l.hist.size());
@@ -1678,6 +1760,8 @@ void LanePanel::resized()
         knobs[(size_t) k].setBounds (kx + 4, 41, 52, 44);
         kx += 62;
     }
-    entryLbl.setBounds (kx + 6, 34, getWidth() - kx - 14, 13);
-    entry.setBounds (kx + 6, 50, getWidth() - kx - 14, 24);
+    rateLbl.setBounds (kx + 6, 28, getWidth() - kx - 14, 10);
+    rate.setBounds (kx + 6, 38, getWidth() - kx - 14, 19);
+    entryLbl.setBounds (kx + 6, 58, getWidth() - kx - 14, 10);
+    entry.setBounds (kx + 6, 68, getWidth() - kx - 14, 19);
 }

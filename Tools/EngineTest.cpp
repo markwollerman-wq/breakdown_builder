@@ -346,10 +346,38 @@ int main (int argc, char** argv)
             for (auto& n : rd) late = late && n.beat >= 8 * 4.0 - 1e-6;   // the ride comes in at bar 9 of the drop (tier 2, every 4 bars)
             CHECK (late, "a STD lane still comes in at its point in the build-up");
             setLaneStandard (s, main, hatLane, true);
+            int ohLane = -1;
+            for (size_t i = 0; i < s.dropLanes.size(); ++i) if (s.dropLanes[i].role == Role::OpenHat) ohLane = (int) i;
+            setLaneMuted (s, main, ohLane, true);   // the switch on its own first, without the open hat
             const int h16 = (int) onlyLane (main, hatLane).size();
             md.set ("hatStd", 1);
             const int h8 = (int) onlyLane (main, hatLane).size();
             CHECK (h16 == md.len * 16 && h8 == md.len * 4, "closed hat standard switch: 16ths %d, off-beat 8ths %d", h16, h8);
+            {
+                // with the open hat on every off-beat: the closed hat never lands on the "&" where the open hat plays
+                setLaneMuted (s, main, ohLane, false);
+                setLaneStandard (s, main, ohLane, true);
+                const auto oh = onlyLane (main, ohLane);
+                bool ohStd = ! oh.empty();
+                for (auto& n : oh) ohStd = ohStd && std::abs (std::fmod (n.beat, 1.0) - 0.5) < 1e-6 && std::abs (n.len - 0.5) < 0.01 && std::abs (n.vel - 100) <= 4;
+                {
+                    const int hum = md.geti ("humanize");
+                    md.set ("humanize", 0);
+                    for (auto& n : onlyLane (main, ohLane)) ohStd = ohStd && n.vel == 100;
+                    md.set ("humanize", hum);
+                }
+                CHECK (ohStd && (int) oh.size() % 4 == 0, "Open Hat standard: every off-beat, an 8th long, velocity 100 (%zu)", oh.size());
+                std::set<long> ohSteps;
+                for (auto& n : oh) ohSteps.insert (std::lround (n.beat * 4.0));
+                auto clash = [&] { int c = 0; for (auto& n : onlyLane (main, hatLane)) c += ohSteps.count (std::lround (n.beat * 4.0)) ? 1 : 0; return c; };
+                const int ohBars = (int) oh.size() / 4;
+                const int moved8 = (int) onlyLane (main, hatLane).size();
+                CHECK (clash() == 0 && moved8 == (md.len - ohBars) * 4 + ohBars * 8, "off-beat 8ths: the closed hat moves to the e and the a where the open hat plays (%d)", moved8);
+                md.set ("hatStd", 0);
+                const int skip16 = (int) onlyLane (main, hatLane).size();
+                CHECK (clash() == 0 && skip16 == md.len * 16 - ohBars * 4, "16ths: the closed hat leaves out the & where the open hat plays (%d)", skip16);
+                setLaneStandard (s, main, ohLane, false);
+            }
             setLaneStandardEverywhere (s, clapLane, true);
             int stdBoxes = 0, dropBoxes = 0;
             for (int i = 0; i < (int) s.boxes.size(); ++i) if (isDropType (s.boxes[(size_t) i].type)) { ++dropBoxes; stdBoxes += isLaneStandard (s, i, clapLane); }
@@ -638,6 +666,188 @@ int main (int argc, char** argv)
                 for (int l : { sc, rd, bs }) setLaneIncluded (ls, fullB, l, false);
             }
             {
+                // song key: Bass G1, Mid Bass G2, Screech Stab G3 in G; Hardcore Stabs and the kicks stay; patterns stay in the scale
+                Song k = ls;
+                k.key = 7; k.scale = 0;
+                applyKey (k);
+                auto noteOf = [&] (Role r) { for (auto& l : k.dropLanes) if (l.role == r) return l.note; return -1; };
+                CHECK (noteOf (Role::Bass) == 43 && noteOf (Role::MidBass) == 55 && noteOf (Role::Stab) == 67 && noteOf (Role::HardcoreStab) == 60 && noteOf (Role::Kick) == 60,
+                       "key G: Bass G1 (43), Mid Bass G2 (55), Screech G3 (67), Hardcore Stabs and kick stay on C3");
+                CHECK (snapToScale (12, 0) == 12 && snapToScale (7, 0) == 7 && snapToScale (4, 0) == 3 && snapToScale (-5, 0) == -5 && snapToScale (4, 1) == 4 && snapToScale (1, 0) == 0,
+                       "scale snapping: octaves and fifths stay, a major third becomes minor in a minor key");
+                const int sc = laneIdx (Role::Stab), bassL = laneIdx (Role::Bass);
+                setLaneIncluded (k, main, sc, true);
+                bool inScale = true;
+                int stabNotes = 0;
+                for (int roll = 0; roll < 6; ++roll)
+                {
+                    diceNew (k.boxes[(size_t) main]);
+                    for (auto& n : generateBox (k, main))
+                        if (n.lane == sc || n.lane == bassL)
+                        {
+                            const int iv = ((n.note - 7) % 12 + 12) % 12;
+                            bool ok = false;
+                            for (int st : scaleSteps (0)) ok = ok || st == iv;
+                            inScale = inScale && ok;
+                            stabNotes += n.lane == sc;
+                        }
+                }
+                CHECK (inScale && stabNotes > 0, "key lanes stay in G minor through 6 rolls (%d stab notes)", stabNotes);
+            }
+            {
+                // Rate on a lane: the grid in the bars it plays
+                Song r = ls;
+                Box& rb = r.boxes[(size_t) main];
+                const int oh = laneIdx (Role::OpenHat), sh = laneIdx (Role::Shaker);
+                setLaneIncluded (r, main, oh, true);
+                auto barsOf = [&] (int lane) { std::set<int> bs; for (auto& n : generateBox (r, main)) if (n.lane == lane) bs.insert ((int) (n.beat / 4.0)); return (int) bs.size(); };
+                const int ohBars = barsOf (oh);
+                editLaneSet (r, main, oh).rate = 4;
+                CHECK (countLane (generateBox (r, main), oh) == ohBars * 16 - 0 || countLane (generateBox (r, main), oh) == ohBars * 16, "Rate 1/16 on the open hat: 16 a bar (%d bars)", ohBars);
+                editLaneSet (r, main, oh).rate = 2;
+                bool off = true;
+                for (auto& n : generateBox (r, main)) if (n.lane == oh) off = off && std::abs (std::fmod (n.beat, 1.0) - 0.5) < 1e-6 && std::abs (n.len - 0.5) < 0.01;
+                CHECK (off && countLane (generateBox (r, main), oh) == ohBars * 4, "Rate 8ths off-beat: the &, an 8th long");
+                editLaneSet (r, main, oh).rate = 5;
+                editLaneSet (r, main, oh).density = 50;
+                const int d32 = countLane (generateBox (r, main), oh);
+                CHECK (d32 == ohBars * 32 - (int) std::lround (ohBars * 32 * 0.5), "Rate 1/32 with Density 50%%: half the 32nds (%d)", d32);
+                resetLaneSet (r, main, oh);
+                editLaneSet (r, main, sh).rate = 1;
+                bool quarters = true;
+                for (auto& n : generateBox (r, main)) if (n.lane == sh) quarters = quarters && std::abs (n.beat - std::round (n.beat)) < 1e-6;
+                CHECK (quarters && countLane (generateBox (r, main), sh) > 0, "Rate 1/4 on the shaker: on the beat");
+                (void) rb;
+            }
+            {
+                // standard first: at Variation 0 every groove lane plays its standard groove; at the default 25% most bars do
+                Song v0 = ls;
+                Box& vb = v0.boxes[(size_t) main];
+                vb.set ("variation", 0);
+                vb.set ("humanize", 0);
+                const int rim = laneIdx (Role::Rim), ride = laneIdx (Role::Ride);
+                setLaneIncluded (v0, main, rim, true);
+                setLaneIncluded (v0, main, ride, true);
+                const auto v = generateBox (v0, main);
+                bool rimOk = countLane (v, rim) > 0, rideOk = countLane (v, ride) > 0;
+                for (auto& n : v)
+                {
+                    const double f = std::fmod (n.beat, 1.0);
+                    if (n.lane == rim) rimOk = rimOk && std::abs (f - 0.5) > 1e-6;          // never on the &
+                    if (n.lane == ride) rideOk = rideOk && std::abs (f) < 1e-6;             // on the beat
+                }
+                CHECK (rimOk && rideOk, "Variation 0: Rim off the &, Ride on the beat");
+                CHECK (paramsFor (BoxType::Drop).size() > 0 && [&] { for (auto& p : paramsFor (BoxType::Drop)) if (p.key == "variation") return p.def == 25; return false; }(), "drops default to Variation 25%%");
+            }
+            {
+                // Screech Riser in a breakdown: the fake drop (Pump..., Drop-out, Pump, Riser), Restricted style
+                Song sr = ls;
+                const int srD = laneIdx (Role::ScreechRiser), rmD = laneIdx (Role::Rumble);
+                const int srL = kNumBreakLanes + srD, rmL = kNumBreakLanes + rmD;
+                int fb = -1;
+                for (int i = 0; i < (int) sr.boxes.size(); ++i) if (sr.boxes[(size_t) i].type == BoxType::Full) { fb = i; break; }
+                Box& fx = sr.boxes[(size_t) fb];
+                fx.set ("extreme", 0);   // no fake drop of its own: the lane makes the window
+                CHECK (! isLaneIncluded (sr, fb, srL) && countLane (generateBox (sr, fb), srL) == 0, "Screech Riser is off until ticked IN");
+                setLaneIncluded (sr, fb, srL, true);
+                const auto v = generateBox (sr, fb);
+                const int root = kBaseNote;
+                std::map<int, std::vector<Note>> byBar;
+                for (auto& n : v) if (n.lane == srL) byBar[(int) (n.beat / 4.0)].push_back (n);
+                const int len = fx.len;
+                bool window = byBar.size() == 6 && byBar.begin()->first == len - 8 && byBar.rbegin()->first == len - 3;
+                CHECK (window, "6-bar window ending 2 bars before the drop (bars %d-%d of %d)", byBar.empty() ? -1 : byBar.begin()->first + 1, byBar.empty() ? -1 : byBar.rbegin()->first + 1, len);
+                auto pitches = [&] (int bar) { std::set<int> p; for (auto& n : byBar[bar]) p.insert (n.note - root); return p; };
+                const int w0 = len - 8;
+                const std::set<int> pumpSet { 3 }, dropSet { 0, 1, 2 };
+                CHECK (pitches (w0) == pumpSet && pitches (w0 + 3) == dropSet && pitches (w0 + 4) == pumpSet,
+                       "Pump on the minor third, Drop-out slides 2 > 1 > 0 semitones, Pump again");
+                const auto rp = pitches (w0 + 5);
+                CHECK (rp.count (3) && *rp.rbegin() == 11 && rp.size() >= 6, "Riser climbs to a semitone under the octave");
+                bool onlyScreech = true, kicksOut = true;
+                int rumbleBars = 0;
+                std::set<int> rmBars;
+                for (auto& n : v)
+                {
+                    const int bar = (int) (n.beat / 4.0);
+                    if (bar == w0 + 3 && n.lane != srL) onlyScreech = false;
+                    if ((n.lane == BK_Kick || n.lane == BK_KickThin) && bar >= w0 && bar < w0 + 6) kicksOut = false;
+                    if (n.lane == rmL) rmBars.insert (bar);
+                }
+                rumbleBars = (int) rmBars.size();
+                CHECK (onlyScreech && kicksOut && rumbleBars == 5 && ! rmBars.count (w0 + 3), "Drop-out bar is screech only; no kicks in the fake drop; Rumble in the other 5 bars");
+                int sweeps = 0;
+                for (auto& n : v) if (n.lane == BK_Riser && ((std::abs (n.beat - (w0 - 2) * 4.0) < 1e-6) || std::abs (n.beat - (w0 + 6) * 4.0) < 1e-6)) ++sweeps;
+                CHECK (sweeps == 2, "sweeps on the Riser lane in the 2 bars before and after (%d)", sweeps);
+                fx.set ("srKicks", 1); fx.set ("srMute", 0); fx.set ("srSweeps", 0); fx.set ("srLen", 1);
+                std::set<int> b4;
+                for (auto& n : generateBox (sr, fb)) if (n.lane == srL) b4.insert ((int) (n.beat / 4.0));
+                CHECK (b4.size() == 4 && *b4.rbegin() == len - 3, "Screech Riser Length 4 bars");
+                fx.set ("srKicks", 0); fx.set ("srMute", 1); fx.set ("srSweeps", 1); fx.set ("srLen", 2);
+                // follows the key without snapping: in G the pump is A# (G4 = 79 is the root in octave 4)
+                sr.key = 7; applyKey (sr);
+                int lanesNote = -1;
+                for (auto& l : sr.dropLanes) if (l.role == Role::ScreechRiser) lanesNote = l.note;
+                CHECK (lanesNote == 79, "Screech Riser root in G: G4 (%d)", lanesNote);
+                // a breakdown with its own fake drop: the window lines up with it
+                Song fk = ls;
+                Box& fkb = fk.boxes[(size_t) fb];
+                fkb.set ("extreme", 100);
+                int runStart = -1, runLen = 0;
+                {
+                    std::vector<int> kpb ((size_t) fkb.len, 0);
+                    for (auto& n : generateBox (fk, fb)) if (n.lane == BK_Kick) kpb[(size_t) std::min ((int) (n.beat / 4.0), fkb.len - 1)]++;
+                    int st = -1;
+                    for (int bar = 0; bar <= fkb.len; ++bar)
+                    {
+                        const bool k = bar < fkb.len && kpb[(size_t) bar] >= 3;
+                        if (k && st < 0) st = bar;
+                        if (! k && st >= 0) { if (bar - st >= 2 && bar <= fkb.len - 1) { runStart = st; runLen = bar - st; } st = -1; }
+                    }
+                }
+                setLaneIncluded (fk, fb, srL, true);
+                std::set<int> fkBars;
+                for (auto& n : generateBox (fk, fb)) if (n.lane == srL) fkBars.insert ((int) (n.beat / 4.0));
+                CHECK (runStart < 0 || ((int) fkBars.size() == runLen && *fkBars.begin() == runStart),
+                       "lines up with the breakdown's own fake drop (bars %d +%d)", runStart + 1, runLen);
+            }
+            {
+                // Screech Riser in a drop: tension at the end - Fall into a breakdown, Climb into a drop
+                Song dt = ls;
+                const int srD = laneIdx (Role::ScreechRiser);
+                int beforeBreak = -1, beforeDrop = -1;
+                for (int i = 0; i + 1 < (int) dt.boxes.size(); ++i)
+                {
+                    if (dt.boxes[(size_t) i].type != BoxType::Drop) continue;
+                    const auto nx = dt.boxes[(size_t) i + 1].type;
+                    if (isBreak (nx) && beforeBreak < 0) beforeBreak = i;
+                    if (nx == BoxType::Drop && beforeDrop < 0) beforeDrop = i;
+                }
+                setLaneIncluded (dt, beforeBreak, srD, true);
+                const Box& bb1 = dt.boxes[(size_t) beforeBreak];
+                const int root = dt.dropLanes[(size_t) srD].note;
+                std::set<int> bars, offs;
+                for (auto& n : generateBox (dt, beforeBreak)) if (n.lane == srD) { bars.insert ((int) (n.beat / 4.0)); offs.insert (n.note - root); }
+                CHECK (bars.size() == 1 && *bars.begin() == bb1.len - 1 && offs.count (-3) && *offs.rbegin() == 3, "drop into a breakdown: 1 bar of Fall at the end");
+                dt.boxes[(size_t) beforeBreak].set ("srTension", 1);
+                bars.clear();
+                for (auto& n : generateBox (dt, beforeBreak)) if (n.lane == srD) bars.insert ((int) (n.beat / 4.0));
+                CHECK (bars.size() == 2, "Screech Tension 2 bars: Pump then Fall");
+                if (beforeDrop >= 0)
+                {
+                    setLaneIncluded (dt, beforeDrop, srD, true);
+                    std::set<int> o2;
+                    for (auto& n : generateBox (dt, beforeDrop)) if (n.lane == srD) o2.insert (n.note - root);
+                    CHECK (! o2.empty() && *o2.rbegin() == 11, "drop into a drop: Climb");
+                }
+                int mx = mixCheckIndex (dt), rm = 0, srN = 0;
+                for (auto& n : generateBox (dt, mx)) { rm += n.lane == laneIdx (Role::Rumble); srN += n.lane == srD; }
+                CHECK (rm == 32 && srN > 0, "mix check: Rumble every beat (%d), Screech Riser pumping", rm);
+                int dropRumble = 0;
+                for (auto& n : generateBox (dt, beforeBreak)) dropRumble += n.lane == laneIdx (Role::Rumble);
+                CHECK (dropRumble == bb1.len * 4, "drops: Rumble on every beat");
+            }
+            {
                 // clean MIDI: no two notes on one lane and pitch overlap or start within 1/48 beat, none shorter than a 64th unless the next hit is sooner
                 bool clean = true;
                 int checked = 0;
@@ -660,7 +870,7 @@ int main (int argc, char** argv)
             }
             // older saved lane lists get the new kick lanes
             std::vector<DropLane> old;
-            for (auto& l : defaultDropLanes()) if ((! isKickRole (l.role) && ! isBassRole (l.role) && l.role != Role::HardcoreStab) || l.role == Role::Kick) old.push_back (l);
+            for (auto& l : defaultDropLanes()) if ((! isKickRole (l.role) && ! isBassRole (l.role) && l.role != Role::HardcoreStab && l.role != Role::Rumble && l.role != Role::ScreechRiser) || l.role == Role::Kick) old.push_back (l);
             old[0].name = "Kick";
             ensureKickLanes (old);
             CHECK (old.size() == defaultDropLanes().size() && old[0].name == "Kick Primary" && old[1].role == Role::KickSecondary && old[3].role == Role::KickRolling
@@ -668,14 +878,20 @@ int main (int argc, char** argv)
                    "v1.2 lane lists get the kick, Hardcore Stabs and bass lanes");
             // a v1.3.0 list (kicks, no bass) gets the bass lanes right under the kicks
             std::vector<DropLane> v130;
-            for (auto& l : defaultDropLanes()) if (! isBassRole (l.role) && l.role != Role::HardcoreStab) v130.push_back (l);
+            for (auto& l : defaultDropLanes()) if (! isBassRole (l.role) && l.role != Role::HardcoreStab && l.role != Role::Rumble && l.role != Role::ScreechRiser) v130.push_back (l);
             ensureKickLanes (v130);
-            CHECK (v130.size() == defaultDropLanes().size() && v130[4].role == Role::HardcoreStab && v130[5].role == Role::Bass && v130[6].role == Role::MidBass && v130[7].role == Role::ClosedHat,
+            CHECK (v130.size() == defaultDropLanes().size() && v130[4].role == Role::HardcoreStab && v130[5].role == Role::Bass && v130[6].role == Role::MidBass && v130[7].role == Role::Rumble && v130[8].role == Role::ClosedHat,
                    "v1.3.0 lane lists get Hardcore Stabs, Bass and Mid Bass under the kicks");
             std::vector<DropLane> v131;
-            for (auto& l : defaultDropLanes()) if (l.role != Role::HardcoreStab) v131.push_back (l);
+            for (auto& l : defaultDropLanes()) if (l.role != Role::HardcoreStab && l.role != Role::Rumble && l.role != Role::ScreechRiser) v131.push_back (l);
             ensureKickLanes (v131);
             CHECK (v131[4].role == Role::HardcoreStab && v131[5].role == Role::Bass, "v1.3.1 lane lists get Hardcore Stabs between the kicks and the bass");
+            {
+                int stabAt = -1, srAt = -1;
+                for (int i = 0; i < (int) v131.size(); ++i) { if (v131[(size_t) i].role == Role::Stab) stabAt = i; if (v131[(size_t) i].role == Role::ScreechRiser) srAt = i; }
+                CHECK (v131.size() == defaultDropLanes().size() && srAt == stabAt + 1 && v131[(size_t) srAt].followsKey && v131[(size_t) srAt].keyOctave == 4,
+                       "older lane lists get the Screech Riser (after Screech Stab, key octave 4) and the Rumble");
+            }
         }
     }
 
@@ -723,6 +939,32 @@ int main (int argc, char** argv)
         CHECK (foundFiller, "the filler breakdown is found where it was written");
     }
 
+    {
+        // key detection: synthetic hard techno loops in all 24 keys (kick, off-beat bass on the root, a chord stab)
+        const double sr = 44100;
+        int right = 0;
+        for (int root = 0; root < 12; ++root)
+            for (int sc = 0; sc < 2; ++sc)
+            {
+                std::vector<float> m ((size_t) (sr * 20));
+                const double beat = 60.0 / 160, rootHz = 440 * std::pow (2.0, (root + 36 - 69) / 12.0);
+                for (size_t i2 = 0; i2 < m.size(); ++i2)
+                {
+                    const double t = i2 / sr, bp = std::fmod (t, beat);
+                    double y = 0.9 * std::sin (2 * M_PI * (50 + 120 * std::exp (-bp * 30)) * bp) * std::exp (-bp * 7);
+                    const double op = std::fmod (t + beat * 0.5, beat);
+                    if (op < 0.15) y += 0.5 * std::sin (2 * M_PI * rootHz * op) * std::min (1.0, op / 0.01);
+                    const double bar = std::fmod (t, beat * 4);
+                    if (bar > beat * 1.5 && bar < beat * 1.5 + 0.2)
+                        for (int iv : { 0, sc ? 4 : 3, 7 }) y += 0.12 * std::sin (2 * M_PI * rootHz * 4 * std::pow (2.0, iv / 12.0) * (bar - beat * 1.5));
+                    m[i2] = (float) (0.5 * y);
+                }
+                int k = -1, s2 = 0;
+                detectKey (m, sr, { { 0.0, 20.0 } }, k, s2);
+                right += k == root && s2 == sc;
+            }
+        CHECK (right == 24, "key detection: %d of 24 synthetic keys right", right);
+    }
     std::printf ("%d checks, %s\n", checks, fails == 0 ? "ALL PASSED" : (std::to_string (fails) + " FAILED").c_str());
     return fails == 0 ? 0 : 1;
 }

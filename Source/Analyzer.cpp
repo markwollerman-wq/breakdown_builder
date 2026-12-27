@@ -333,7 +333,83 @@ Analysis analyseTrack (const std::vector<float>& mono, double sr, double knownBp
         A.boxes.push_back ({ t, r.a, r.b - r.a });
     }
     A.ok = A.error.empty();
+    if (A.ok && A.bpm > 0)
+    {
+        // the key, from the bars with a full kick (the drops: where the bass plays)
+        const double barSec = 240.0 / A.bpm;
+        std::vector<std::pair<double, double>> ranges;
+        for (int b = 0; b < (int) A.kickMap.size(); ++b)
+            if (A.kickMap[(size_t) b] == 'K') ranges.push_back ({ A.firstBeatSec + b * barSec, A.firstBeatSec + (b + 1) * barSec });
+        if (ranges.empty()) ranges.push_back ({ 0.0, (double) mono.size() / sr });
+        detectKey (mono, sr, ranges, A.key, A.scale);
+    }
     return A;
+}
+
+void detectKey (const std::vector<float>& mono, double sr, const std::vector<std::pair<double, double>>& ranges, int& key, int& scale)
+{
+    key = -1;
+    scale = 0;
+    // down to about 5.5 kHz (enough for notes up to ~1 kHz), boxcar-averaged
+    const int D = std::max (1, (int) (sr / 5500.0));
+    const double fs = sr / D;
+    std::vector<float> x (mono.size() / (size_t) D);
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        double acc = 0.0;
+        for (int k = 0; k < D; ++k) acc += mono[i * (size_t) D + (size_t) k];
+        x[i] = (float) (acc / D);
+    }
+    const int N = 4096, hop = 2048;
+    if ((int) x.size() < N) return;
+    std::vector<double> win ((size_t) N);
+    for (int i = 0; i < N; ++i) win[(size_t) i] = 0.5 - 0.5 * std::cos (2.0 * kPi * i / (N - 1));
+    constexpr int lo = 28, hi = 84;   // MIDI notes ~41 Hz .. ~1 kHz
+    std::vector<double> coef;
+    for (int m = lo; m <= hi; ++m) coef.push_back (2.0 * std::cos (2.0 * kPi * (440.0 * std::pow (2.0, (m - 69) / 12.0)) / fs));
+    double bass[12] = {}, mid[12] = {};
+    std::vector<double> frame ((size_t) N), mag (coef.size());
+    int frames = 0;
+    for (int start = 0; start + N <= (int) x.size() && frames < 2000; start += hop)
+    {
+        const double t = (start + N * 0.5) / fs;
+        bool use = false;
+        for (auto& r : ranges) if (t >= r.first && t < r.second) { use = true; break; }
+        if (! use) continue;
+        double energy = 0.0;
+        for (int i = 0; i < N; ++i) { frame[(size_t) i] = x[(size_t) (start + i)] * win[(size_t) i]; energy += frame[(size_t) i] * frame[(size_t) i]; }
+        if (energy < 1e-6) continue;
+        double total = 0.0;
+        for (size_t k = 0; k < coef.size(); ++k)
+        {
+            double s1 = 0.0, s2 = 0.0;
+            for (int i = 0; i < N; ++i) { const double s0 = frame[(size_t) i] + coef[k] * s1 - s2; s2 = s1; s1 = s0; }
+            mag[k] = std::sqrt (std::max (0.0, s1 * s1 + s2 * s2 - coef[k] * s1 * s2));
+            total += mag[k];
+        }
+        if (total <= 0.0) continue;
+        for (size_t k = 0; k < coef.size(); ++k)
+        {
+            const int m = lo + (int) k, pc = m % 12;
+            const double w = mag[k] / total;
+            if (m <= 55) bass[pc] += w;   // up to ~200 Hz: the bass
+            if (m >= 56) mid[pc] += w;    // ~200 Hz and up: chords and stabs, clear of the kick and the bass
+        }
+        ++frames;
+    }
+    if (frames < 4) return;
+    int best = 0;
+    double bestScore = -1.0;
+    for (int pc = 0; pc < 12; ++pc)
+    {
+        const double sc = bass[pc] + 0.25 * mid[pc] + 0.15 * bass[(pc + 7) % 12];
+        if (sc > bestScore) { bestScore = sc; best = pc; }
+    }
+    // MIDI pitch class 0 = C
+    key = best;
+    const double minorThirds = mid[(best + 3) % 12] + 0.6 * mid[(best + 8) % 12] + 0.4 * mid[(best + 10) % 12];
+    const double majorThirds = mid[(best + 4) % 12] + 0.6 * mid[(best + 9) % 12] + 0.4 * mid[(best + 11) % 12];
+    scale = majorThirds > minorThirds * 1.2 ? 1 : 0;
 }
 
 Shape learnShape (const std::vector<float>& mono, double sr, double knownBpm, const std::string& name)
@@ -381,5 +457,7 @@ void songFromAnalysis (Song& song, const Analysis& a)
     }
     normalise (song);
     addMixCheck (song);   // 8 bars past the end of the track: every drop lane at once, for balancing
+    if (a.key >= 0) { song.key = a.key; song.scale = a.scale; song.keyDetected = true; }
+    applyKey (song);
 }
 } // namespace bb

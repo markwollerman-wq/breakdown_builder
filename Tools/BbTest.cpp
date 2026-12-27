@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.4.0", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.5.0", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -378,6 +378,9 @@ int main (int argc, char** argv)
             bb::laneDiceNew (lset, 11);
             bb::laneDiceBack (lset);
             bb::editLaneSet (p.song, full, bb::BK_Snare).level = 64;
+            bb::editLaneSet (p.song, mainDrop, 9).rate = 4;
+            p.song.key = 7; p.song.scale = 2;
+            bb::applyKey (p.song);
         }
         p.dragSection = true;
         p.songChanged();
@@ -418,6 +421,10 @@ int main (int argc, char** argv)
             const auto* bs = bb::laneSetFor (p2.song, p2.song.boxAtBar (30), bb::BK_Snare);
             check (a && c && c->level == 77 && c->pitch == -2 && c->density == 120 && c->entry == 2 && c->variation == 30 && c->seed == a->seed && c->hist == a->hist && c->histPos == 1
                    && bs && bs->level == 64, "lane panel settings and lane dice history restored (drop and breakdown)");
+            const auto* rt = bb::laneSetFor (p2.song, p2.song.boxAtBar (100), 9);
+            int bassNote = -1;
+            for (auto& l : p2.song.dropLanes) if (l.role == bb::Role::Bass) bassNote = l.note;
+            check (rt && rt->rate == 4 && p2.song.key == 7 && p2.song.scale == 2 && bassNote == 43, "key (G phrygian, Bass on G1) and lane Rate restored");
         }
     }
 
@@ -524,6 +531,35 @@ int main (int argc, char** argv)
         be->select (pv.song.boxes[(size_t) pv.song.boxAtBar (15)].uid);
         pump (150);
         snapshot (*ed, outDir.getChildFile ("screenshot_smallmini.png"));
+        {
+            // the 16-bar breakdown with the Screech Riser ticked: its settings show, the fake drop lands on its tracks
+            int fb = pv.song.boxAtBar (30);
+            int srD = -1;
+            for (int i = 0; i < (int) pv.song.dropLanes.size(); ++i) if (pv.song.dropLanes[(size_t) i].role == bb::Role::ScreechRiser) srD = i;
+            bb::setLaneIncluded (pv.song, fb, bb::kNumBreakLanes + srD, true);
+            be->select (pv.song.boxes[(size_t) fb].uid);
+            be->selectLane (-1, false);
+            pump (200);
+            snapshot (*ed, outDir.getChildFile ("screenshot_screech_riser.png"));
+            auto mm = readMidi (pv.allLanesMidiForDrag());
+            int srNotes = 0, rmNotes = 0, tracks = mm ? mm->getNumTracks() - 1 : 0;
+            juce::StringArray nms;
+            for (int t = 1; mm && t < mm->getNumTracks(); ++t)
+            {
+                juce::String nm;
+                for (int i = 0; i < mm->getTrack (t)->getNumEvents(); ++i)
+                {
+                    const auto& m = mm->getTrack (t)->getEventPointer (i)->message;
+                    if (m.isTrackNameEvent()) nm = m.getTextFromTextMetaEvent();
+                }
+                nms.add (nm);
+                if (nm == "Screech Riser") srNotes = countNoteOns (*mm->getTrack (t));
+                if (nm == "Rumble") rmNotes = countNoteOns (*mm->getTrack (t));
+            }
+            check (tracks == 29 && nms.indexOf ("Screech Riser") == nms.indexOf ("Screech Stab") + 1 && nms.indexOf ("Rumble") == nms.indexOf ("Mid Bass") + 1,
+                   "29 tracks: Rumble after Mid Bass, Screech Riser after Screech Stab");
+            check (srNotes > 40 && rmNotes == 20, "breakdown drag: the fake drop on Screech Riser (" + juce::String (srNotes) + ") and Rumble (" + juce::String (rmNotes) + ")");
+        }
         {
             // a mini breakdown with every lane listed and Hardcore Stabs IN by default
             int mini = -1;

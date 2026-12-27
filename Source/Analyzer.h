@@ -20,7 +20,12 @@ struct Analysis
     std::vector<float> barLowDb;    // low end per bar, relative to the loudest kicks
     std::vector<int> hits16;        // click hits on the 16th grid per bar (rolls, fills)
     std::vector<BoxGuess> boxes;    // the timeline
+    int key = -1;                   // detected from the low end of the drops: 0 = C .. 11 = B, -1 = not found
+    int scale = 0;                  // 0 minor, 1 major
 };
+
+// the key from the low end (bass root) and the thirds above it; frames only from the given time ranges (seconds)
+void detectKey (const std::vector<float>& mono, double sr, const std::vector<std::pair<double, double>>& ranges, int& key, int& scale);
 
 // mono audio. knownBpm > 0 skips the tempo search (learning live from Ableton).
 Analysis analyseTrack (const std::vector<float>& mono, double sr, double knownBpm = 0.0);

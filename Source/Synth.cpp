@@ -189,6 +189,26 @@ SampleRef cowbell (double sr)
     return s;
 }
 
+SampleRef rumble (double sr)
+{
+    // a stand-in rumble: a low G thump with a long, dark, slightly distorted tail
+    const int n = (int) (sr * 0.6);
+    auto s = make (n);
+    Noise nz (77);
+    double ph = 0.0, lp = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = i / sr;
+        ph += 2 * kPi * (49.0 + 30.0 * std::exp (-t * 25.0)) / sr;
+        lp += 0.02 * (nz.next() - lp);
+        const double env = std::min (1.0, t / 0.01) * std::exp (-t * 3.5);
+        const double y = std::tanh (2.2 * (std::sin (ph) + 3.0 * lp)) * env;
+        s->l[(size_t) i] = s->r[(size_t) i] = (float) y;
+    }
+    normalise (*s);
+    return s;
+}
+
 SampleRef stab (double sr)
 {
     // screech: a bent, distorted saw through a sweeping band-pass
@@ -285,6 +305,8 @@ void Sounds::build (double sampleRate, double bpm, double revCrashBeats)
     set (Role::Crash, cymbal (sr, 2.5, 1.6, 3000, 1.8, 0.55, 26));
     set (Role::Impact, impact (sr));
     set (Role::Stab, stab (sr));
+    set (Role::ScreechRiser, stab (sr));
+    set (Role::Rumble, rumble (sr));
     set (Role::Riser, sweepSound (sr, (int) (sr * 4.0), true));
     set (Role::Downlifter, sweepSound (sr, (int) (sr * 2.0), false));
     // reverse crash: a crash played backwards, exactly revCrashBeats long so it ends on the drop

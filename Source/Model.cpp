@@ -57,9 +57,9 @@ BoxType breakTypeForLength (int bars)
 
 static const char* kRoleNames[(int) Role::Count] = { "Kick", "Kick Thin", "Snare", "Clap", "Toms", "Closed Hat", "Open Hat", "Ride", "Ghost Snare", "Rim",
                                                      "Shaker", "Conga/Bongo", "Cowbell", "Tambourine", "Metal Hit", "Crash", "Impact", "Screech Stab",
-                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass", "Mid Bass", "Hardcore Stabs" };
+                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass", "Mid Bass", "Hardcore Stabs", "Screech Riser", "Rumble" };
 static const char* kRoleIds[(int) Role::Count] = { "kick", "kickthin", "snare", "clap", "toms", "chat", "ohat", "ride", "ghost", "rim", "shaker", "conga",
-                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab" };
+                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab", "scrriser", "rumble" };
 const char* roleName (Role r) { return kRoleNames[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 const char* roleId (Role r) { return kRoleIds[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 Role roleFromId (const std::string& s)
@@ -88,10 +88,45 @@ std::vector<DropLane> defaultDropLanes()
         l.uid = uid++;
         l.name = r == Role::Kick ? "Kick Primary" : roleName (r);
         l.role = r;
+        if (r == Role::Stab) { l.followsKey = true; l.keyOctave = 3; }   // Screech Stab: the root in octave 3 (G3 in G)
         v.push_back (l);
     }
     ensureKickLanes (v);
     return v;
+}
+
+const std::vector<int>& scaleSteps (int scale)
+{
+    static const std::vector<int> minor { 0, 2, 3, 5, 7, 8, 10 }, major { 0, 2, 4, 5, 7, 9, 11 }, phrygian { 0, 1, 3, 5, 7, 8, 10 };
+    return scale == 1 ? major : scale == 2 ? phrygian : minor;
+}
+
+int keyNote (int key, int octave) { return std::clamp (12 * (octave + 2) + ((key % 12) + 12) % 12, 0, 127); }
+
+int snapToScale (int semis, int scale)
+{
+    const int oct = (int) std::floor (semis / 12.0);
+    const int pc = semis - oct * 12;
+    int best = 0, bestD = 99;
+    for (int st : scaleSteps (scale))
+        for (int cand : { st, st + 12 })
+        {
+            const int d = std::abs (cand - pc);
+            if (d < bestD || (d == bestD && cand < best)) { bestD = d; best = cand; }
+        }
+    return oct * 12 + best;
+}
+
+std::string keyName (int key, int scale)
+{
+    static const char* n[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    static const char* s[3] = { "minor", "major", "phrygian" };
+    return std::string (n[((key % 12) + 12) % 12]) + " " + s[std::clamp (scale, 0, 2)];
+}
+
+void applyKey (Song& song)
+{
+    for (auto& l : song.dropLanes) if (l.followsKey) l.note = keyNote (song.key, l.keyOctave);
 }
 
 void ensureKickLanes (std::vector<DropLane>& v)
@@ -112,7 +147,7 @@ void ensureKickLanes (std::vector<DropLane>& v)
         kickAt = 0;
     }
     // each missing lane goes right after the last lane that comes before it in this order
-    static const Role order[] = { Role::Kick, Role::KickSecondary, Role::KickThird, Role::KickRolling, Role::HardcoreStab, Role::Bass, Role::MidBass };
+    static const Role order[] = { Role::Kick, Role::KickSecondary, Role::KickThird, Role::KickRolling, Role::HardcoreStab, Role::Bass, Role::MidBass, Role::Rumble };
     for (int k = 1; k < (int) (sizeof (order) / sizeof (order[0])); ++k)
     {
         const Role r = order[k];
@@ -124,9 +159,21 @@ void ensureKickLanes (std::vector<DropLane>& v)
             for (int j = 0; j < k; ++j) if (v[(size_t) i].role == order[j]) at = std::max (at, i + 1);
         DropLane l;
         l.uid = ++maxUid; l.name = roleName (r); l.role = r;
-        if (r == Role::Bass) l.note = 36;      // C1
-        if (r == Role::MidBass) l.note = 48;   // C2
+        if (r == Role::Bass) { l.note = 36; l.followsKey = true; l.keyOctave = 1; }      // the key's root in octave 1 (G1 in G)
+        if (r == Role::MidBass) { l.note = 48; l.followsKey = true; l.keyOctave = 2; }   // octave 2
+        if (r == Role::Rumble) { l.note = 36; l.followsKey = true; l.keyOctave = 1; }    // rumble triggers on the root, octave 1
         v.insert (v.begin() + std::min (at, (int) v.size()), l);
+    }
+    bool hasRiser = false;
+    int stabAt = -1;
+    for (int i = 0; i < (int) v.size(); ++i) { hasRiser = hasRiser || v[(size_t) i].role == Role::ScreechRiser; if (v[(size_t) i].role == Role::Stab) stabAt = i; }
+    if (! hasRiser)
+    {
+        DropLane l;
+        for (auto& x : v) maxUid = std::max (maxUid, x.uid);
+        l.uid = ++maxUid; l.name = roleName (Role::ScreechRiser); l.role = Role::ScreechRiser;
+        l.followsKey = true; l.keyOctave = 4;   // the root in octave 4 (F4 in F, where Restricted's screech sits)
+        v.insert (stabAt >= 0 ? v.begin() + stabAt + 1 : v.end(), l);
     }
 }
 
@@ -221,7 +268,7 @@ const std::vector<ParamDef>& paramsFor (BoxType t)
         choice ("energyAuto", "Energy", { "Auto", "Manual" }, 0),
         knob ("energy", "Energy Level", 0, 100, 70, " %"),
         choice ("buildRate", "Layers Come In", { "Every 4 bars", "Every 8 bars", "Every 16 bars" }, 0),
-        knob ("variation", "Variation", 0, 100, 50, " %"),
+        knob ("variation", "Variation", 0, 100, 25, " %"),
         knob ("fills", "Fills", 0, 100, 60, " %"),
         knob ("stabs", "Stabs", 0, 100, 40, " %"),
         knob ("swing", "Swing", 0, 60, 0, " %"),
@@ -247,14 +294,25 @@ const std::vector<ParamDef>& paramsFor (BoxType t)
         return v;
     }();
     static const std::vector<ParamDef> none;
+    // Screech Riser settings (shown when the Screech Riser lane is IN in the box)
+    auto withSr = [] (std::vector<ParamDef> v)
+    {
+        v.push_back (choice ("srLen", "Screech Riser Length", { "2 bars", "4 bars", "6 bars", "8 bars" }, 2));
+        v.push_back (choice ("srMute", "Drop-out Mutes Others", kOnOff, 1));
+        v.push_back (choice ("srKicks", "Kicks In Fake Drop", kOnOff, 0));
+        v.push_back (choice ("srSweeps", "Sweeps Around It", kOnOff, 1));
+        return v;
+    };
+    static const std::vector<ParamDef> smallSr = withSr (small), miniSr = withSr (mini), fillerSr = withSr (filler), fullSr = withSr (full), introHalfSr = withSr (introHalf);
+    static const std::vector<ParamDef> dropSr = [] { auto v = drop; v.push_back (choice ("srTension", "Screech Tension", { "1 bar", "2 bars" }, 0)); return v; }();
     switch (t)
     {
-        case BoxType::SmallMini: return small;
-        case BoxType::Mini:      return mini;
-        case BoxType::Filler:    return filler;
-        case BoxType::Full:      return full;
-        case BoxType::IntroHalf: return introHalf;
-        case BoxType::Drop:      return drop;
+        case BoxType::SmallMini: return smallSr;
+        case BoxType::Mini:      return miniSr;
+        case BoxType::Filler:    return fillerSr;
+        case BoxType::Full:      return fullSr;
+        case BoxType::IntroHalf: return introHalfSr;
+        case BoxType::Drop:      return dropSr;
         case BoxType::Outro:     return drop;
         case BoxType::IntroFull: return introFull;
         case BoxType::MixCheck:  return mixCheck;

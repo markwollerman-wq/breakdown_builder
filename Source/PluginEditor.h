@@ -119,8 +119,8 @@ private:
     juce::Label diceLbl;
     std::array<juce::Slider, kNum> knobs;
     std::array<juce::Label, kNum> labels;
-    juce::Label entryLbl;
-    juce::ComboBox entry;
+    juce::Label entryLbl, rateLbl;
+    juce::ComboBox entry, rate;
     bool updating = false;
     bool active = false;
 };
@@ -139,6 +139,8 @@ private:
         std::unique_ptr<juce::TextEditor> name;
         std::unique_ptr<juce::ComboBox> role;
         std::unique_ptr<juce::Slider> note;
+        std::unique_ptr<juce::ToggleButton> keyTgl;
+        std::unique_ptr<juce::ComboBox> keyOct;
         std::unique_ptr<juce::TextButton> up, down, del;
     };
     BbEditor& ed;
@@ -202,6 +204,7 @@ private:
     std::vector<Ctl> ctls;
     int builtFor = -2;   // -2: nothing built yet (-1 means no box selected)
     bb::BoxType builtType = bb::BoxType::Empty;
+    bool builtSr = false;   // the Screech Riser settings were shown
     std::vector<std::unique_ptr<juce::TextButton>> emptyBtns;
 
     LaneGrid lanes;
@@ -215,6 +218,8 @@ private:
     juce::ComboBox keepBox;
     juce::Label dragLbl;
     juce::ComboBox dragBox;
+    juce::Label keyLbl;
+    juce::ComboBox keyBox, scaleBox;
     juce::Label status;
     bool updating = false;
 

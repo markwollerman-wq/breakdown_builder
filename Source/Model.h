@@ -41,12 +41,12 @@ BoxType breakTypeForLength (int bars);   // 1-3 Small mini, 4-6 Mini, 7-12 Fille
 // ---------------------------------------------------------------- sound roles and lanes
 enum class Role { Kick, KickThin, Snare, Clap, Toms, ClosedHat, OpenHat, Ride, GhostSnare, Rim, Shaker, Conga, Cowbell,
                   Tambourine, MetalHit, Crash, Impact, Stab, Riser, RevCrash, Downlifter,
-                  KickSecondary, KickThird, KickRolling, Bass, MidBass, HardcoreStab, Count };
+                  KickSecondary, KickThird, KickRolling, Bass, MidBass, HardcoreStab, ScreechRiser, Rumble, Count };
 inline bool isKickRole (Role r) { return r == Role::Kick || r == Role::KickSecondary || r == Role::KickThird || r == Role::KickRolling; }
 inline bool isBassRole (Role r) { return r == Role::Bass || r == Role::MidBass; }
 inline bool isMarkerRole (Role r) { return r == Role::Crash || r == Role::Impact || r == Role::Toms || r == Role::Riser || r == Role::RevCrash || r == Role::Downlifter; }
 // lanes the Dice lanes switch can bring in or leave out (not the backbone: kicks, bass, closed hat, clap; not the markers)
-inline bool isDiceOptional (Role r) { return ! isKickRole (r) && ! isBassRole (r) && ! isMarkerRole (r) && r != Role::ClosedHat && r != Role::Clap && r != Role::KickThin; }
+inline bool isDiceOptional (Role r) { return ! isKickRole (r) && ! isBassRole (r) && ! isMarkerRole (r) && r != Role::ClosedHat && r != Role::Clap && r != Role::KickThin && r != Role::ScreechRiser && r != Role::Rumble; }
 const char* roleName (Role);
 const char* roleId (Role);
 Role roleFromId (const std::string&);
@@ -64,7 +64,14 @@ struct DropLane
     Role role = Role::ClosedHat;
     int note = 60;          // C3: plays a Simpler at the sample's own pitch
     bool enabled = true;
+    bool followsKey = false;   // the note is the song key's root in keyOctave (Bass G1, Mid Bass G2, Screech G3 in G)
+    int keyOctave = 3;
 };
+// song key: 0 = C .. 11 = B; scales: 0 minor, 1 major, 2 phrygian
+const std::vector<int>& scaleSteps (int scale);
+int keyNote (int key, int octave);              // Ableton naming: C3 = 60
+int snapToScale (int semis, int scale);         // an interval from the root, moved to the nearest note of the scale (octaves and fifths stay)
+std::string keyName (int key, int scale);
 std::vector<DropLane> defaultDropLanes();
 void ensureKickLanes (std::vector<DropLane>&);   // adds Kick Secondary / Third / Rolling to lanes saved before v1.3
 constexpr int kBaseNote = 60;
@@ -102,10 +109,11 @@ struct LaneSet
     int level = 100;       // 50..150 velocity scale
     int pitch = 0;         // -12..+12 semitones
     int entry = 0;         // drops: 0 = auto, n = comes in at bar n of the box
+    int rate = 0;          // 0 standard, 1 = 1/4, 2 = 8ths off-beat, 3 = 1/8, 4 = 1/16, 5 = 1/32
     uint32_t seed = 0;     // lane dice (0 = the box's own pattern)
     std::vector<uint32_t> hist;
     int histPos = 0;
-    bool isDefault() const { return energy < 0 && variation < 0 && density == 100 && level == 100 && pitch == 0 && entry == 0 && seed == 0; }
+    bool isDefault() const { return energy < 0 && variation < 0 && density == 100 && level == 100 && pitch == 0 && entry == 0 && seed == 0 && rate == 0; }
 };
 void laneDiceNew (LaneSet&, uint32_t salt);
 bool laneDiceBack (LaneSet&);
@@ -157,11 +165,15 @@ struct Song
     std::string kickMap;               // learned: one char per bar (K full, k thin, . none, s silent)
     std::vector<Shape> shapes;
     int nextUid = 1;
+    int key = 0;                       // 0 = C .. 11 = B
+    int scale = 0;                     // 0 minor, 1 major, 2 phrygian
+    bool keyDetected = false;
 
     bool scratch() const { return mode == Mode::Scratch; }
     int indexOfUid (int uid) const;
     int boxAtBar (int bar) const;
 };
+void applyKey (Song&);   // sets the note of every key-following lane from the song key
 
 // ---------------------------------------------------------------- editing (keeps boxes back to back)
 void normalise (Song&);                                 // fixes starts, merges empty gaps, auto types, song length

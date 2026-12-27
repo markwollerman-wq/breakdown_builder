@@ -135,6 +135,7 @@ void BbProcessor::rebuildEvents()
         bb::Role role;
         int base = bb::kBaseNote, key;
         juce::String skey;
+        bool keyed = false;
         if (dropLane)
         {
             const auto& l = song.dropLanes[(size_t) n.lane];
@@ -142,6 +143,7 @@ void BbProcessor::rebuildEvents()
             base = l.note;
             key = laneKeyDrop (l.uid);
             skey = dropKey (l.uid);
+            keyed = l.followsKey;
         }
         else if (n.lane >= bb::kNumBreakLanes)
         {
@@ -150,6 +152,7 @@ void BbProcessor::rebuildEvents()
             role = l.role;
             key = laneKeyDrop (l.uid);
             skey = dropKey (l.uid);
+            keyed = l.followsKey;
         }
         else
         {
@@ -161,7 +164,9 @@ void BbProcessor::rebuildEvents()
         e.beat = n.beat;
         e.key = key;
         e.smp = soundFor (skey, role, n.len);
-        e.rate = std::pow (2.0, (n.note - base) / 12.0);
+        // the built-in bass and stab sounds sit on G: in the preview they move to the song key (your own samples play as they are)
+        const int keyShift = keyed && laneSampleName (skey).isEmpty() ? ((song.key - 7 + 18) % 12) - 6 : 0;
+        e.rate = std::pow (2.0, (n.note - base + keyShift) / 12.0);
         e.gain = (float) std::pow (n.vel / 127.0, 1.5) * (bb::isKickRole (role) ? 0.85f : 0.7f);
         e.group = (role == bb::Role::ClosedHat || role == bb::Role::OpenHat) ? 1 : 0;
         e.chokes = role == bb::Role::ClosedHat;
@@ -327,7 +332,8 @@ void BbProcessor::finishAnalysis()
     for (auto& b : song.boxes) breaks += bb::isBreak (b.type);
     for (auto& b : song.boxes) if (b.type == bb::BoxType::Full) { selectedUid = b.uid; break; }
     status = "Learned " + trackName + ": " + juce::String (song.bpm, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM, " + juce::String (a.bars)
-             + " bars, " + juce::String ((int) song.boxes.size() - 1) + " boxes (" + juce::String (breaks) + " breakdowns) + an 8-bar mix check at the end";
+             + " bars, " + juce::String ((int) song.boxes.size() - 1) + " boxes (" + juce::String (breaks) + " breakdowns) + an 8-bar mix check at the end. "
+             + (song.keyDetected ? "Key: " + juce::String (bb::keyName (song.key, song.scale)) + " (detected - change it top right if it's wrong)" : juce::String ("Key not found - set it top right"));
     rebuildSounds();
     songChanged();
 }
@@ -911,6 +917,9 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     st.setProperty ("version", version(), nullptr);
     st.setProperty ("mode", (int) song.mode, nullptr);
     st.setProperty ("bpm", song.bpm, nullptr);
+    st.setProperty ("key", song.key, nullptr);
+    st.setProperty ("scale", song.scale, nullptr);
+    st.setProperty ("keyDetected", song.keyDetected, nullptr);
     st.setProperty ("bars", song.bars, nullptr);
     st.setProperty ("songStartBar", song.songStartBar, nullptr);
     st.setProperty ("kickMap", juce::String (song.kickMap), nullptr);
@@ -967,6 +976,7 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
             ls.setProperty ("l", l.level, nullptr);
             ls.setProperty ("p", l.pitch, nullptr);
             ls.setProperty ("in", l.entry, nullptr);
+            ls.setProperty ("rate", l.rate, nullptr);
             ls.setProperty ("seed", juce::String ((juce::int64) l.seed), nullptr);
             juce::StringArray histTxt;
             for (auto hv : l.hist) histTxt.add (juce::String ((juce::int64) hv));
@@ -987,6 +997,8 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
         x.setProperty ("role", juce::String (bb::roleId (l.role)), nullptr);
         x.setProperty ("note", l.note, nullptr);
         x.setProperty ("enabled", l.enabled, nullptr);
+        x.setProperty ("followsKey", l.followsKey, nullptr);
+        x.setProperty ("keyOct", l.keyOctave, nullptr);
         lanes.appendChild (x, nullptr);
     }
     st.appendChild (lanes, nullptr);
@@ -1032,6 +1044,9 @@ void BbProcessor::setStateInformation (const void* data, int size)
     bb::Song s;
     s.mode = (bb::Mode) (int) st.getProperty ("mode", 0);
     s.bpm = st.getProperty ("bpm", 150.0);
+    s.key = juce::jlimit (0, 11, (int) st.getProperty ("key", 0));
+    s.scale = juce::jlimit (0, 2, (int) st.getProperty ("scale", 0));
+    s.keyDetected = st.getProperty ("keyDetected", false);
     s.bars = st.getProperty ("bars", 0);
     s.songStartBar = st.getProperty ("songStartBar", 1);
     s.kickMap = st.getProperty ("kickMap").toString().toStdString();
@@ -1072,6 +1087,7 @@ void BbProcessor::setStateInformation (const void* data, int size)
                 l.level = lk.getProperty ("l", 100);
                 l.pitch = lk.getProperty ("p", 0);
                 l.entry = lk.getProperty ("in", 0);
+                l.rate = juce::jlimit (0, 5, (int) lk.getProperty ("rate", 0));
                 l.seed = (uint32_t) lk.getProperty ("seed").toString().getLargeIntValue();
                 for (auto& t : juce::StringArray::fromTokens (lk.getProperty ("hist").toString(), ",", "")) if (t.isNotEmpty()) l.hist.push_back ((uint32_t) t.getLargeIntValue());
                 l.histPos = juce::jlimit (0, juce::jmax (0, (int) l.hist.size() - 1), (int) lk.getProperty ("hp", 0));
@@ -1091,12 +1107,20 @@ void BbProcessor::setStateInformation (const void* data, int size)
             l.role = bb::roleFromId (x.getProperty ("role").toString().toStdString());
             l.note = x.getProperty ("note", 60);
             l.enabled = x.getProperty ("enabled", true);
+            if (x.hasProperty ("followsKey")) { l.followsKey = x.getProperty ("followsKey"); l.keyOctave = juce::jlimit (-2, 8, (int) x.getProperty ("keyOct", 3)); }
+            else if (l.role == bb::Role::Bass || l.role == bb::Role::MidBass || l.role == bb::Role::Stab)
+            {
+                // saved before v1.4.1: these follow the key now
+                l.followsKey = true;
+                l.keyOctave = l.role == bb::Role::Bass ? 1 : l.role == bb::Role::MidBass ? 2 : 3;
+            }
             s.dropLanes.push_back (l);
         }
         if ((int) lanes.getProperty ("kickLanes", 0) < 3) bb::ensureKickLanes (s.dropLanes);   // saved before v1.4.0
     }
     for (auto x : st.getChildWithName ("Shapes")) s.shapes.push_back ({ x.getProperty ("name").toString().toStdString(), x.getProperty ("bars").toString().toStdString() });
     bb::normalise (s);
+    bb::applyKey (s);
     song = s;
     selectedUid = st.getProperty ("selected", -1);
     trackName = st.getProperty ("trackName").toString();
