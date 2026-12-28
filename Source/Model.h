@@ -163,6 +163,7 @@ struct Song
     std::vector<Box> boxes;            // in order, back to back
     std::vector<DropLane> dropLanes = defaultDropLanes();
     std::string kickMap;               // learned: one char per bar (K full, k thin, . none, s silent)
+    std::string kickBeats;             // learned: one char per beat ('2' full kick, '1' thin, '0' none)
     std::vector<Shape> shapes;
     int nextUid = 1;
     int key = 0;                       // 0 = C .. 11 = B

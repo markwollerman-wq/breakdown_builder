@@ -447,6 +447,8 @@ void songFromAnalysis (Song& song, const Analysis& a)
     song.bpm = a.bpm;
     song.bars = a.bars;
     song.kickMap = a.kickMap;
+    song.kickBeats.clear();
+    for (int c : a.beatCodes) song.kickBeats += (char) ('0' + std::clamp (c, 0, 2));
     for (auto& g : a.boxes)
     {
         Box b;
@@ -539,7 +541,33 @@ void applyLearnedParts (Song& song, const Analysis& a)
         }
         if ((b.type == BoxType::Mini || b.type == BoxType::Filler || b.type == BoxType::Full) && b.len >= 8 && uSr > 0)
         {
-            // the fake drop: a drop-out bar (the low end gone, a pitched screech) between pumping bars
+            // the fake drop: your kicks coming back inside the breakdown (a one-bar gap - the drop-out - stays inside),
+            // the last such group before the drop; the screech lines up with it and the kicks stay
+            int gStart = -1, gEnd = -1, runStart = -1, lastK = -1;
+            for (int x = s0; x <= s1; ++x)
+            {
+                const bool k = x < s1 && x < (int) a.kickMap.size() && (a.kickMap[(size_t) x] == 'K' || a.kickMap[(size_t) x] == 'k');
+                if (k) { if (runStart < 0) runStart = x; lastK = x; continue; }
+                if (runStart >= 0 && (x - lastK > 1 || x == s1))
+                {
+                    if (lastK - runStart + 1 >= 4 && lastK <= s1 - 2) { gStart = runStart; gEnd = lastK; }
+                    runStart = -1;
+                }
+            }
+            if (gStart >= 0)
+            {
+                const int len = std::min (8, gEnd - gStart + 1);
+                b.include.insert (1000 + uSr);
+                b.set ("srAt", gStart - s0 + 1);
+                b.set ("srLen", std::clamp ((len - 1) / 2, 0, 3));   // 4 -> 4 bars, 6 -> 6, 7-8 -> 8
+                b.set ("srKicks", 1);                                  // your fake drop has kicks
+                // the drop-out goes where your kicks stop inside the fake drop (none if they never stop)
+                int gap = -1;
+                for (int x = gStart; x <= gEnd; ++x) if (a.kickMap[(size_t) x] != 'K' && a.kickMap[(size_t) x] != 'k') { gap = x - gStart; break; }
+                b.set ("srDrop", gap >= 0 ? gap + 1 : -1);
+                continue;
+            }
+            // otherwise: a drop-out bar (the low end gone, a pitched screech) between pumping bars
             std::vector<double> subs, pks;
             for (int x = s0; x < s1; ++x) { subs.push_back (a.parts[(size_t) x].sub); pks.push_back (a.parts[(size_t) x].tonePeak); }
             const double subMed = median (subs), pkMed = median (pks);
@@ -551,6 +579,7 @@ void applyLearnedParts (Song& song, const Analysis& a)
                 {
                     b.include.insert (1000 + uSr);
                     b.set ("srAt", (c - 3 - s0) + 1);   // the window starts 3 bars before the drop-out (stored +1)
+                    b.set ("srKicks", 1);               // a learned track keeps whatever kicks it has there
                     break;
                 }
             }

@@ -1317,15 +1317,17 @@ static void genBreakExtras (Out& o, const Song& song, int index)
     {
         // line up with the breakdown's own fake drop (a run of 2+ bars of 4/4 kicks that isn't the build into the drop) ...
         std::vector<int> kicksPerBar ((size_t) b.len, 0);
-        for (auto& n : o.v) if (n.lane == BK_Kick) kicksPerBar[(size_t) std::clamp ((int) (n.beat / 4.0), 0, b.len - 1)]++;
-        int runStart = -1;
+        for (auto& n : o.v) if (n.lane == BK_Kick || n.lane == BK_KickThin) kicksPerBar[(size_t) std::clamp ((int) (n.beat / 4.0), 0, b.len - 1)]++;
+        // groups of kick bars (a one-bar gap - the drop-out - stays inside the group), not the build into the drop
+        int runStart = -1, lastKick = -1;
         for (int bar = 0; bar <= b.len; ++bar)
         {
             const bool k = bar < b.len && kicksPerBar[(size_t) bar] >= 3;
-            if (k && runStart < 0) runStart = bar;
-            if (! k && runStart >= 0)
+            if (k) { if (runStart < 0) runStart = bar; lastKick = bar; continue; }
+            if (runStart >= 0 && (bar - lastKick > 1 || bar == b.len))
             {
-                if (bar - runStart >= 2 && bar <= b.len - 1) { wStart = runStart; wLen = bar - runStart; }
+                const int len = lastKick - runStart + 1;
+                if (len >= 3 && lastKick <= b.len - 2) { wStart = runStart; wLen = std::min (8, len); }
                 runStart = -1;
             }
         }
@@ -1347,9 +1349,12 @@ static void genBreakExtras (Out& o, const Song& song, int index)
             const int note = kBaseNote;
             Rng sr (mix32 (b.seed, (uint32_t) srUid * 29u + 5u));
             const bool varB = (b.seed >> 3) & 1u;
+            const int srDrop = b.geti ("srDrop");   // learned: 0 = the usual place, -1 = no drop-out, n = at window bar n
             for (int k = 0; k < wLen; ++k)
             {
-                const ScrPhase ph = screechPhase (k, wLen);
+                ScrPhase ph = screechPhase (k, wLen);
+                if (srDrop != 0 && ph == ScrPhase::DropOut) ph = ScrPhase::Pump;
+                if (srDrop > 0 && k == srDrop - 1 && k < wLen - 1) ph = ScrPhase::DropOut;
                 if (ph == ScrPhase::DropOut) dropOutBar = wStart + k;
                 screechBar (o, srLane, (wStart + k) * 4.0, note, ph, sr, varB);
             }
@@ -1594,7 +1599,19 @@ static std::vector<Note> generateRaw (const Song& song, int index, const GenOpti
         {
             const std::string lay = fullLayout (song, index, opt);
             Rng r2 (mix32 (b.seed, 99u));
-            renderLayout (o, b, lay, fullMode (song, index) == "follow", r2, opt);
+            renderLayout (o, b, lay, false, r2, opt);   // follow mode writes your kick returns too (full on K bars, thin on k bars)
+            if (fullMode (song, index) == "follow")
+                for (int i = 0; i < b.len; ++i)
+                {
+                    // and your single kicks (a boom on the downbeat every other bar, hits into the build) on their own beats
+                    const char c = lay[(size_t) i];
+                    if (c != '.' && c != 'F' && c != 'b') continue;
+                    for (int j = 0; j < 4; ++j)
+                    {
+                        const size_t k = (size_t) ((b.start + i) * 4 + j);
+                        if (k < song.kickBeats.size() && song.kickBeats[k] == '2') o.add (BK_Kick, i * 4.0 + j, 118);
+                    }
+                }
             break;
         }
         case BoxType::Drop:

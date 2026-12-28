@@ -101,7 +101,8 @@ When the plugin learns a track it sets every box up to match it - automatically;
 - **Clap / Snare:** muted in drops where the track has no clap on 2 and 4.
 - **Open Hat:** IN on every off-beat where it rings on the "&"; out where it doesn't.
 - **Closed Hat:** 16ths, off-beat 8ths or 1/8 to match the track.
-- **Screech:** tension in the small minis where the track has a screech; the fake drop (Screech Riser) lined up with the track's drop-out bar.
+- **Kicks in breakdowns:** your kick returns are written as they are - full 4/4, thin 4/4 (Kick Thin) or single kicks on their own beats.
+- **Screech:** tension in the small minis where the track has a screech; the fake drop (Screech Riser) lined up with your kick returns inside the breakdown, keeping their kicks, with the drop-out where your kicks stop (or a drop-out bar heard in the audio when there are no kicks).
 - **Acid:** the Acid lane IN where the acid plays (from the bar it starts to the bar it ends). The detector compares each bar with the track's own drops (filled 16ths, changing notes, a sawtooth harmonic ladder); because it loses the acid while it climbs out, an acid that ends near a breakdown carries 4 bars into it and hands over to screech stabs. Tested on Bounce Back (acid 89-152 found as 88-152) and Restricted (no acid, none found); check it on your tracks.
 - **Outro:** its type (Low-cut fade, Strip-down, Kick out with hats riding, Hard stop), where the kick stops and where the low end fades. A fading tail of the last drop moves into the outro.
 
@@ -186,6 +187,7 @@ Plugin tests: add `-DBB_BUILD_TESTS=ON`, then run `BbTest out full_track.wav [8b
 
 ## Versions
 
+- **v1.6.1:** Learned breakdowns write your kick returns (full kicks on 4/4 bars, Kick Thin on thin bars, and single kicks on their own beats, like Bounce Back's downbeat every other bar) - before, follow mode left them out. The learned fake drop lines up with your kick returns, keeps their kicks and puts the drop-out where your kicks stop (or none).
 - **v1.6.0:** Learning the parts (clap, hats, open hat, screech tension and fake drop, acid, outro type) sets every box up automatically. Acid lane (Loop / Phrase / Line, Climb, Ends Into screech stabs, Call & Response). Screech Stab Scatter. Outro styles, also on learned tracks (they're made now, not left empty). DRAG FULL SONG and Full song lane drags. 30 tracks.
 - **v1.5.0:** Screech Riser lane (the Restricted fake drop in breakdowns, Fall/Climb tension at the end of drops) and Rumble lane. Fake-drop switches on breakdown boxes. 29 tracks.
 - **v1.4.1:** Song Key with detection; Bass, Mid Bass and Screech Stab follow it. Rate in the lane panel. Grooves start from the standard (Variation 25% by default). Open hat on every off-beat; closed hat, ride and rim stay clear of it.

@@ -977,6 +977,7 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     st.setProperty ("bars", song.bars, nullptr);
     st.setProperty ("songStartBar", song.songStartBar, nullptr);
     st.setProperty ("kickMap", juce::String (song.kickMap), nullptr);
+    st.setProperty ("kickBeats", juce::String (song.kickBeats), nullptr);
     st.setProperty ("nextUid", song.nextUid, nullptr);
     st.setProperty ("selected", selectedUid, nullptr);
     st.setProperty ("trackName", trackName, nullptr);
@@ -1104,6 +1105,7 @@ void BbProcessor::setStateInformation (const void* data, int size)
     s.bars = st.getProperty ("bars", 0);
     s.songStartBar = st.getProperty ("songStartBar", 1);
     s.kickMap = st.getProperty ("kickMap").toString().toStdString();
+    s.kickBeats = st.getProperty ("kickBeats").toString().toStdString();
     s.nextUid = st.getProperty ("nextUid", 1);
     for (auto x : st.getChildWithName ("Boxes"))
     {

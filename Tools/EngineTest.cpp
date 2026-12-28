@@ -73,15 +73,22 @@ int main (int argc, char** argv)
         CHECK (mainDropStart (song) == 96, "main drop starts at bar 97 (%d)", mainDropStart (song) + 1);
         const int d1 = song.boxAtBar (8), d2 = song.boxAtBar (40), dm = song.boxAtBar (100);
         CHECK (boxEnergy (song, d1) < boxEnergy (song, d2) && boxEnergy (song, d2) < boxEnergy (song, dm) && boxEnergy (song, dm) == 1.0, "energy builds to the main drop");
-        // follow mode never writes kicks over your own fake drops
-        auto fn = generateBox (song, f40);
-        bool kickOnReturn = false;
-        for (auto& n : fn)
         {
-            const int bar = song.boxes[(size_t) f40].start + (int) (n.beat / 4.0);
-            if ((n.lane == BK_Kick || n.lane == BK_KickThin) && bar < (int) song.kickMap.size() && (song.kickMap[(size_t) bar] == 'K' || song.kickMap[(size_t) bar] == 'k')) kickOnReturn = true;
+            // follow mode writes your kick returns: full kicks on K bars, thin kicks on k bars (bars 89-94: K K K k k k)
+            auto fn = generateBox (song, f40);
+            const Box& fb40 = song.boxes[(size_t) f40];
+            bool allK = true;
+            for (int bar = fb40.start; bar < fb40.start + fb40.len; ++bar)
+            {
+                const char c = bar < (int) song.kickMap.size() ? song.kickMap[(size_t) bar] : '.';
+                if (c != 'K' && c != 'k') continue;
+                int full = 0, thin = 0;
+                for (auto& n : fn)
+                    if (fb40.start + (int) std::floor (n.beat / 4.0 + 0.01) == bar) { full += n.lane == BK_Kick; thin += n.lane == BK_KickThin; }
+                if ((c == 'K' && full < 4) || (c == 'k' && thin < 4)) { allK = false; std::printf ("   bar %d (%c): kick %d thin %d\n", bar + 1, c, full, thin); }
+            }
+            CHECK (allK, "follow mode writes your kick returns (full on K bars, thin on k bars)");
         }
-        CHECK (! kickOnReturn, "follow mode leaves your kick returns alone");
         CHECK (song.boxes.back().type == BoxType::MixCheck && song.boxes.back().start == 148 && song.boxes.back().len == 8 && song.bars == 156,
                "mix check: 8 bars past the end of the track (bars 149-156)");
         {
@@ -113,6 +120,10 @@ int main (int argc, char** argv)
             bool acid = false;
             for (auto& bx : song.boxes) acid = acid || bx.include.count (uidOf (Role::Acid)) || bx.include.count (1000 + uidOf (Role::Acid));
             CHECK (! acid, "learned: no acid in Restricted");
+            const Box& f57 = song.boxes[(size_t) song.boxAtBar (60)];
+            CHECK (f57.include.count (1000 + uidOf (Role::ScreechRiser)) && f57.start + f57.geti ("srAt") == 89 && f57.geti ("srKicks") == 1 && f57.geti ("srDrop") == -1,
+                   "learned: the second fake drop lines up with your kick returns at bar 89 (srAt bar %d), kicks kept, no drop-out", f57.start + f57.geti ("srAt"));
+            CHECK (f25.geti ("srDrop") == 4, "learned: the first fake drop's drop-out is bar 36, where your kicks stop (srDrop %d)", f25.geti ("srDrop"));
         }
         {
             // the mix check writes every enabled drop lane, the kick too, in every bar where its groove plays
@@ -826,13 +837,13 @@ int main (int argc, char** argv)
                 int runStart = -1, runLen = 0;
                 {
                     std::vector<int> kpb ((size_t) fkb.len, 0);
-                    for (auto& n : generateBox (fk, fb)) if (n.lane == BK_Kick) kpb[(size_t) std::min ((int) (n.beat / 4.0), fkb.len - 1)]++;
-                    int st = -1;
+                    for (auto& n : generateBox (fk, fb)) if (n.lane == BK_Kick || n.lane == BK_KickThin) kpb[(size_t) std::min ((int) (n.beat / 4.0), fkb.len - 1)]++;
+                    int st = -1, lastK = -1;
                     for (int bar = 0; bar <= fkb.len; ++bar)
                     {
                         const bool k = bar < fkb.len && kpb[(size_t) bar] >= 3;
-                        if (k && st < 0) st = bar;
-                        if (! k && st >= 0) { if (bar - st >= 2 && bar <= fkb.len - 1) { runStart = st; runLen = bar - st; } st = -1; }
+                        if (k) { if (st < 0) st = bar; lastK = bar; continue; }
+                        if (st >= 0 && (bar - lastK > 1 || bar == fkb.len)) { if (lastK - st + 1 >= 3 && lastK <= fkb.len - 2) { runStart = st; runLen = std::min (8, lastK - st + 1); } st = -1; }
                     }
                 }
                 setLaneIncluded (fk, fb, srL, true);
@@ -1058,6 +1069,23 @@ int main (int argc, char** argv)
         for (auto& n : generateBox (song, song.boxAtBar (150))) if (n.lane == stabL) { ++scat; if ((int) (n.beat / 4.0) == fl.len - 1) ++lastBarHits; }
         CHECK (fl.geti ("acidEnds") == 1 && scat > 4 && lastBarHits == 0, "Bounce Back: screech stabs scatter after the acid in the filler (%d), last bar empty", scat);
         (void) uAcid;
+        {
+            // the breakdown's kicks: one on the downbeat of every other bar, 89-103 (they were missing before v1.6.1)
+            bool ok = true;
+            std::string got;
+            for (int bar = 89; bar <= 103; ++bar)
+            {
+                const int bi = song.boxAtBar (bar - 1);
+                const Box& bx = song.boxes[(size_t) bi];
+                int k1 = 0, other = 0;
+                for (auto& n : generateBox (song, bi))
+                    if (n.lane == BK_Kick && bx.start + (int) std::floor (n.beat / 4.0 + 0.01) == bar - 1) (std::abs (std::fmod (n.beat, 4.0)) < 0.05 ? k1 : other)++;
+                const bool want = bar % 2 == 1;
+                if ((want && k1 != 1) || (! want && k1 != 0) || other != 0) ok = false;
+                got += want ? (k1 ? 'X' : '-') : (k1 ? '!' : '.');
+            }
+            CHECK (ok, "Bounce Back: a kick on the downbeat of every other bar, 89-103 (%s)", got.c_str());
+        }
     }
     if (argc > 5)
     {
