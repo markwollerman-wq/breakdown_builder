@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.7.1", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.7.2", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -623,8 +623,8 @@ int main (int argc, char** argv)
                 if (nm == "Screech Riser") srNotes = countNoteOns (*mm->getTrack (t));
                 if (nm == "Rumble") rmNotes = countNoteOns (*mm->getTrack (t));
             }
-            check (tracks == 31 && nms.indexOf ("Vocal") == nms.indexOf ("Acid") + 1 && nms.indexOf ("Screech Riser") == nms.indexOf ("Screech Stab") + 1 && nms.indexOf ("Rumble") == nms.indexOf ("Mid Bass") + 1 && nms.indexOf ("Acid") == nms.indexOf ("Screech Riser") + 1,
-                   "31 tracks: Rumble after Mid Bass, Screech Riser, Acid and Vocal after Screech Stab");
+            check (tracks == 32 && nms.indexOf ("Vocal Chop") == nms.indexOf ("Acid") + 1 && nms.indexOf ("Vocal") == nms.indexOf ("Vocal Chop") + 1 && nms.indexOf ("Screech Riser") == nms.indexOf ("Screech Stab") + 1 && nms.indexOf ("Rumble") == nms.indexOf ("Mid Bass") + 1 && nms.indexOf ("Acid") == nms.indexOf ("Screech Riser") + 1,
+                   "32 tracks: Rumble after Mid Bass, Screech Riser, Acid, Vocal Chop and Vocal after Screech Stab");
             // the full song in one file: every box, the same 30 tracks, as long as the song
             auto fs = readMidi (pv.fullSongMidiForDrag());
             double lastOn = 0;
@@ -635,8 +635,8 @@ int main (int argc, char** argv)
                     const auto& m = fs->getTrack (t)->getEventPointer (i)->message;
                     if (m.isNoteOn()) { ++fsNotes; lastOn = juce::jmax (lastOn, m.getTimeStamp()); }
                 }
-            check (fs != nullptr && fs->getNumTracks() - 1 == 31 && lastOn > (pv.song.bars - 8) * 4 * 960.0 && fsNotes > 3000,
-                   "DRAG FULL SONG: 31 tracks, " + juce::String (fsNotes) + " notes, up to the mix check");
+            check (fs != nullptr && fs->getNumTracks() - 1 == 32 && lastOn > (pv.song.bars - 8) * 4 * 960.0 && fsNotes > 3000,
+                   "DRAG FULL SONG: 32 tracks, " + juce::String (fsNotes) + " notes, up to the mix check");
             pv.dragMode = 2;
             int hatD = -1;
             for (int i = 0; i < (int) pv.song.dropLanes.size(); ++i) if (pv.song.dropLanes[(size_t) i].role == bb::Role::ClosedHat) hatD = i;

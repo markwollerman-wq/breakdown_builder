@@ -57,9 +57,9 @@ BoxType breakTypeForLength (int bars)
 
 static const char* kRoleNames[(int) Role::Count] = { "Kick", "Kick Thin", "Snare", "Clap", "Toms", "Closed Hat", "Open Hat", "Ride", "Ghost Snare", "Rim",
                                                      "Shaker", "Conga/Bongo", "Cowbell", "Tambourine", "Metal Hit", "Crash", "Impact", "Screech Stab",
-                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass", "Mid Bass", "Hardcore Stabs", "Screech Riser", "Rumble", "Acid", "Vocal" };
+                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass", "Mid Bass", "Hardcore Stabs", "Screech Riser", "Rumble", "Acid", "Vocal", "Vocal Chop" };
 static const char* kRoleIds[(int) Role::Count] = { "kick", "kickthin", "snare", "clap", "toms", "chat", "ohat", "ride", "ghost", "rim", "shaker", "conga",
-                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab", "scrriser", "rumble", "acid", "vocal" };
+                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab", "scrriser", "rumble", "acid", "vocal", "vocalchop" };
 const char* roleName (Role r) { return kRoleNames[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 const char* roleId (Role r) { return kRoleIds[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 Role roleFromId (const std::string& s)
@@ -184,6 +184,17 @@ void ensureKickLanes (std::vector<DropLane>& v)
         for (auto& x : v) maxUid = std::max (maxUid, x.uid);
         l.uid = ++maxUid; l.name = roleName (Role::Vocal); l.role = Role::Vocal;
         v.push_back (l);
+    }
+    bool hasChop = false;
+    int vocalAt = -1;
+    for (int i = 0; i < (int) v.size(); ++i) { hasChop = hasChop || v[(size_t) i].role == Role::VocalChop; if (v[(size_t) i].role == Role::Vocal) vocalAt = i; }
+    if (! hasChop)
+    {
+        // Vocal Chop sits right above Vocal: an empty lane for now (C3)
+        DropLane l;
+        for (auto& x : v) maxUid = std::max (maxUid, x.uid);
+        l.uid = ++maxUid; l.name = roleName (Role::VocalChop); l.role = Role::VocalChop;
+        v.insert (vocalAt >= 0 ? v.begin() + vocalAt : v.end(), l);
     }
     bool hasAcid = false;
     int riserAt = -1;

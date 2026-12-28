@@ -169,7 +169,7 @@ int main (int argc, char** argv)
             std::set<int> lanes;
             for (auto& n : v) lanes.insert (n.lane);
             int enabled = 0;
-            for (auto& l : song.dropLanes) enabled += l.enabled;
+            for (auto& l : song.dropLanes) enabled += l.enabled && l.role != Role::VocalChop;   // Vocal Chop is an empty lane for now
             CHECK ((int) lanes.size() == enabled && countLane (v, 0) == 16, "mix check plays all %d lanes (%zu), Kick Primary in bars 1-2 and 7-8 (%d)", enabled, lanes.size(), countLane (v, 0));
             // the kicks take turns, 2 bars each, never two on the same bar
             int laneOf[4] = { -1, -1, -1, -1 };
@@ -1195,6 +1195,24 @@ int main (int argc, char** argv)
         int dropVocal = 0, n = 0;
         for (int b2 = 42; b2 <= 56; ++b2) { dropVocal += v (b2); ++n; }
         CHECK (dropVocal <= 2, "Crowd Operator: no vocals found in the drop at 42-56 (%d)", dropVocal);
+    }
+    {
+        // Vocal Chop: right above Vocal, an empty lane for now (drops, breakdowns, mix check)
+        Song s;
+        s.mode = Mode::Scratch;
+        applyTemplate (s, "Hard techno track");
+        int vc = -1, vo = -1;
+        for (size_t i = 0; i < s.dropLanes.size(); ++i) { if (s.dropLanes[i].role == Role::VocalChop) vc = (int) i; if (s.dropLanes[i].role == Role::Vocal) vo = (int) i; }
+        CHECK (vc >= 0 && vo == vc + 1 && s.dropLanes[(size_t) vc].name == "Vocal Chop", "Vocal Chop sits right above Vocal (%d, %d)", vc, vo);
+        int notes = 0;
+        for (size_t i = 0; i < s.boxes.size(); ++i)
+        {
+            auto& b = s.boxes[i];
+            b.include.insert (s.dropLanes[(size_t) vc].uid);
+            b.include.insert (1000 + s.dropLanes[(size_t) vc].uid);
+            for (auto& n : generateBox (s, (int) i)) notes += n.lane == vc || n.lane == kNumBreakLanes + vc;
+        }
+        CHECK (notes == 0 && isExtraBreakLane (s, kNumBreakLanes + vc), "Vocal Chop stays empty everywhere, even ticked IN (%d notes)", notes);
     }
     std::printf ("Your own patterns\n");
     {

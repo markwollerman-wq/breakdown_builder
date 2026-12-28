@@ -798,6 +798,7 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
                 for (int k = 0; k < 4; ++k) o.add (L, bar * 4.0 + k, 120, 0.25, lane.note);
             continue;
         }
+        if (r == Role::VocalChop) continue;   // an empty lane for now
         if (r == Role::Vocal)
         {
             if (! b.include.count (lane.uid)) continue;
@@ -1107,6 +1108,7 @@ void genMixCheck (Out& o, const Song& song, const Box& b)
                 for (int k = 0; k < 4; ++k) o.add ((int) li, bar * 4.0 + k, 110, 0.25, lane.note);
             continue;
         }
+        if (r == Role::VocalChop) continue;   // an empty lane for now
         if (r == Role::Acid || r == Role::Vocal)
         {
             o.add ((int) li, 0.0, 104, b.len * 4.0 - 0.05, kBaseNote);   // your acid loop / vocal all through (C3: at its own pitch)
@@ -1507,6 +1509,7 @@ static void genBreakExtras (Out& o, const Song& song, int index)
         if (! in) continue;
         const Role r = dl.role;
         if (r == Role::ScreechRiser || r == Role::Acid) continue;   // the window above / the acid below
+        if (r == Role::VocalChop) continue;                         // an empty lane for now
         if (r == Role::Vocal)
         {
             if (! b.include.count (1000 + dl.uid)) continue;

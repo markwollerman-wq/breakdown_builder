@@ -353,6 +353,7 @@ void Sounds::build (double sampleRate, double bpm, double revCrashBeats)
     set (Role::Rumble, rumble (sr));
     set (Role::Acid, acid (sr));
     set (Role::Vocal, vocal (sr));
+    set (Role::VocalChop, vocal (sr));
     set (Role::Riser, sweepSound (sr, (int) (sr * 4.0), true));
     set (Role::Downlifter, sweepSound (sr, (int) (sr * 2.0), false));
     // reverse crash: a crash played backwards, exactly revCrashBeats long so it ends on the drop
