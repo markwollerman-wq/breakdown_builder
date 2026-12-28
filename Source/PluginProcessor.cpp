@@ -978,6 +978,14 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     st.setProperty ("songStartBar", song.songStartBar, nullptr);
     st.setProperty ("kickMap", juce::String (song.kickMap), nullptr);
     st.setProperty ("kickBeats", juce::String (song.kickBeats), nullptr);
+    {
+        // what each learned bar plays: snare and hat steps (hex) and the flags
+        juce::String lb;
+        for (auto& L : song.learned)
+            lb << juce::String::toHexString ((int) L.snare).paddedLeft ('0', 4) << juce::String::toHexString ((int) L.hat).paddedLeft ('0', 4)
+               << juce::String::toHexString ((L.open ? 1 : 0) | (L.riser ? 2 : 0) | (L.gap ? 4 : 0) | (L.vocal ? 8 : 0));
+        st.setProperty ("learnedBars", lb, nullptr);
+    }
     st.setProperty ("nextUid", song.nextUid, nullptr);
     st.setProperty ("selected", selectedUid, nullptr);
     st.setProperty ("trackName", trackName, nullptr);
@@ -1106,6 +1114,18 @@ void BbProcessor::setStateInformation (const void* data, int size)
     s.songStartBar = st.getProperty ("songStartBar", 1);
     s.kickMap = st.getProperty ("kickMap").toString().toStdString();
     s.kickBeats = st.getProperty ("kickBeats").toString().toStdString();
+    {
+        const auto lb = st.getProperty ("learnedBars").toString();
+        for (int i = 0; i + 9 <= lb.length(); i += 9)
+        {
+            bb::Song::LearnedBar L;
+            L.snare = (uint16_t) lb.substring (i, i + 4).getHexValue32();
+            L.hat = (uint16_t) lb.substring (i + 4, i + 8).getHexValue32();
+            const int f = lb.substring (i + 8, i + 9).getHexValue32();
+            L.open = f & 1; L.riser = f & 2; L.gap = f & 4; L.vocal = f & 8;
+            s.learned.push_back (L);
+        }
+    }
     s.nextUid = st.getProperty ("nextUid", 1);
     for (auto x : st.getChildWithName ("Boxes"))
     {

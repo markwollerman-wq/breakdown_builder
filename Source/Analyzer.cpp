@@ -610,6 +610,62 @@ void applyLearnedParts (Song& song, const Analysis& a)
             b.set ("oFade", fade + 1);
         }
     }
+    // ---- what each bar plays (for replicating learned breakdowns) and where the vocals are
+    {
+        std::vector<double> dVoc;
+        for (int b = 0; b < nb && b < (int) a.kickMap.size(); ++b) if (a.kickMap[(size_t) b] == 'K') dVoc.push_back (a.parts[(size_t) b].vocLevel);
+        std::vector<bool> acidBar ((size_t) nb, false);
+        for (auto& sec : a.acid) for (int x = sec.first; x <= sec.second && x < nb; ++x) acidBar[(size_t) x] = true;
+        song.learned.assign ((size_t) nb, {});
+        std::vector<bool> vocal ((size_t) nb, false);
+        for (int b = 0; b < nb; ++b)
+        {
+            const auto& P = a.parts[(size_t) b];
+            auto& L = song.learned[(size_t) b];
+            int pop = 0;
+            for (int k = 0; k < 16; ++k) pop += (P.snareMask >> k) & 1;
+            L.snare = (uint16_t) (pop >= 6 ? P.snareMask : 0);              // rolls and builds (dense); scattered hits aren't reliable
+            L.hat = (uint16_t) (P.hat > refHat - 10.0 ? P.hatMask : 0);
+            L.open = P.hatRing > 2.0;
+            bool fullKick = false;
+            for (int j = 0; j < 4; ++j) { const size_t q = (size_t) (b * 4 + j); fullKick = fullKick || (q < a.beatCodes.size() && a.beatCodes[q] == 2); }
+            L.gap = ! fullKick && P.sub < refSub - 12.0 && P.hat < refHat - 8.0;
+            // the voice: clearly pitched, the pitch moving, the spectrum changing syllable by syllable
+            const bool voice = P.f0conf >= 0.45f && P.vocFlux >= 0.68f && P.f0move >= 0.7f;
+            // the gap rule: the drums pause and something voice-like fills the space
+            const bool gapVoice = ! fullKick && P.sub < refSub - 12.0 && P.f0conf >= 0.38f && P.vocFlux >= 0.66f;
+            vocal[(size_t) b] = (voice || gapVoice) && ! acidBar[(size_t) b];
+        }
+        // the bridge: in an intro, a vocal found near both ends carries on under the kicks in between
+        for (auto& bx : song.boxes)
+        {
+            if (bx.type != BoxType::IntroHalf && bx.type != BoxType::IntroFull) continue;
+            int first = -1, last = -1;
+            for (int x = bx.start; x < bx.start + bx.len && x < nb; ++x) if (vocal[(size_t) x]) { if (first < 0) first = x; last = x; }
+            if (first < 0 || last - first < 4) continue;
+            if (first - bx.start <= 2) first = bx.start;
+            for (int x = first; x <= last; ++x) vocal[(size_t) x] = true;
+        }
+        for (int b = 0; b < nb; ++b) song.learned[(size_t) b].vocal = vocal[(size_t) b];
+        // the Vocal lane IN over each vocal section (from the bar it starts to the bar it ends)
+        const int uVocal = uidOf (Role::Vocal);
+        if (uVocal > 0)
+            for (int b = 0; b < nb;)
+            {
+                if (! vocal[(size_t) b]) { ++b; continue; }
+                int e = b;
+                while (e + 1 < nb && vocal[(size_t) e + 1]) ++e;
+                for (auto& bx : song.boxes)
+                {
+                    if (bx.type == BoxType::MixCheck || bx.type == BoxType::Empty) continue;
+                    const int be = bx.start + bx.len - 1;
+                    if (e < bx.start || b > be) continue;
+                    const int key = isDropType (bx.type) ? uVocal : 1000 + uVocal;
+                    bx.include.insert (key);   // the lane plays the learned vocal bars of this box
+                }
+                b = e + 1;
+            }
+    }
     // acid sections: the Acid lane IN where they play (from the bar they start, to the bar they end). The detector
     // loses the acid while it climbs out, so an acid that ends near a box edge with a breakdown next carries on 4 bars
     // into the breakdown and hands over to screech stabs there
@@ -687,6 +743,9 @@ void analyseParts (const std::vector<float>& mono, double sr, Analysis& A)
     const auto sub = filt (mono, sr, 30, 90), clap = filt (mono, sr, 800, 3500), noise = filt (mono, sr, 3500, 8000);
     const auto hat = filt (mono, sr, 8000, 15000), click = filt (mono, sr, 2000, 5000), mid = filt (mono, sr, 400, 2500);
     const auto hp = filt (mono, sr, 120, 0);
+    const auto voc = filt (mono, sr, 300, 3400);
+    std::vector<double> win4 (4096);
+    for (int i = 0; i < 4096; ++i) win4[(size_t) i] = 0.5 - 0.5 * std::cos (2.0 * kPi * i / 4095);
     const int N = 2048, NH = 4096;
     std::vector<double> win ((size_t) N), winH ((size_t) NH);
     for (int i = 0; i < N; ++i) win[(size_t) i] = 0.5 - 0.5 * std::cos (2.0 * kPi * i / (N - 1));
@@ -805,6 +864,71 @@ void analyseParts (const std::vector<float>& mono, double sr, Analysis& A)
         }
         P.noteChanges = changes;
         P.ladder = (float) (ladN > 0 ? lad / ladN : 0.0);
+        // snare / clap: a noisy burst rising in both the 1.5-5 kHz and 3.5-8 kHz bands (stronger on kick beats, where the click is)
+        for (int k = 0; k < 16; ++k)
+        {
+            const double t = tb + k * st;
+            const double cr = rmsDb (click, sr, t, t + 0.02) - rmsDb (click, sr, t - 0.02, t);
+            const double nr = rmsDb (noise, sr, t, t + 0.02) - rmsDb (noise, sr, t - 0.02, t);
+            const double nl = rmsDb (noise, sr, t, t + 0.04);
+            const bool kickBeat = k % 4 == 0 && (size_t) (bar * 4 + k / 4) < A.beatCodes.size() && A.beatCodes[(size_t) (bar * 4 + k / 4)] == 2;
+            if (cr >= 3.0 && nr >= (kickBeat ? 6.0 : 4.0) && nl > P.total - 18.0) P.snareMask |= 1 << k;
+        }
+        // sweeps: the pitched peak climbing through the bar
+        {
+            std::vector<double> semis;
+            for (int k = 0; k < 16; ++k)
+            {
+                const auto mag = spectrum (mono, tb + k * st, N, win);
+                const int lo = (int) (400 / dfN), hi = (int) (5000 / dfN);
+                int best = lo;
+                for (int i = lo; i < hi; ++i) if (mag[(size_t) i] > mag[(size_t) best]) best = i;
+                semis.push_back (12.0 * std::log2 (best * dfN / 440.0));
+            }
+            double sx = 0, sy = 0, sxx = 0, sxy = 0;
+            for (int k = 0; k < 16; ++k) { sx += k; sy += semis[(size_t) k]; sxx += k * k; sxy += k * semis[(size_t) k]; }
+            P.riseTrend = (float) ((16 * sxy - sx * sy) / (16 * sxx - sx * sx) * 16.0);
+        }
+        // the voice: pitch clarity (autocorrelation), pitch movement and spectral change in 300-3400 Hz
+        {
+            P.vocLevel = (float) rmsDb (voc, sr, tb, tb + 16 * st);
+            const int F = 4096, hopV = 2048;
+            const long s0 = (long) (tb * sr), s1 = (long) ((tb + 16 * st) * sr);
+            double conf = 0, flux = 0; int nf = 0, nflux = 0;
+            std::vector<double> f0s, prev;
+            for (long i = s0; i + F < s1 && i + F < (long) voc.size(); i += hopV)
+            {
+                std::vector<std::complex<double>> a ((size_t) (2 * F));
+                for (int j = 0; j < F; ++j) a[(size_t) j] = voc[(size_t) (i + j)] * win4[(size_t) j];
+                fft (a);
+                std::vector<double> mag ((size_t) F);
+                for (int j = 0; j < F; ++j) mag[(size_t) j] = std::abs (a[(size_t) j]);
+                for (auto& z : a) z = std::norm (z);
+                // inverse FFT by conjugation: the autocorrelation
+                for (auto& z : a) z = std::conj (z);
+                fft (a);
+                const double r0 = a[0].real() + 1e-12;
+                const int lo = (int) (sr / 600), hi = (int) (sr / 80);
+                int bj = lo;
+                for (int j = lo; j < hi; ++j) if (a[(size_t) j].real() > a[(size_t) bj].real()) bj = j;
+                conf += a[(size_t) bj].real() / r0;
+                if (a[(size_t) bj].real() / r0 > 0.5) f0s.push_back (12.0 * std::log2 (sr / bj / 440.0));
+                ++nf;
+                // spectral change in 300-3400 Hz (the frame spectrum at 2F points: bins of sr / 2F)
+                const int b0 = (int) (300.0 * 2 * F / sr), b1 = (int) (3400.0 * 2 * F / sr);
+                std::vector<double> sp ((size_t) (b1 - b0));
+                double tot = 1e-12;
+                for (int j = b0; j < b1 && j < F; ++j) { sp[(size_t) (j - b0)] = mag[(size_t) j]; tot += mag[(size_t) j]; }
+                for (auto& v : sp) v /= tot;
+                if (! prev.empty()) { double d = 0; for (size_t j = 0; j < sp.size(); ++j) d += std::abs (sp[j] - prev[j]); flux += d; ++nflux; }
+                prev = sp;
+            }
+            P.f0conf = (float) (nf > 0 ? conf / nf : 0);
+            P.vocFlux = (float) (nflux > 0 ? flux / nflux : 0);
+            double mv = 0;
+            for (size_t j = 1; j < f0s.size(); ++j) mv += std::abs (f0s[j] - f0s[j - 1]);
+            P.f0move = (float) (f0s.size() > 3 ? mv / (double) (f0s.size() - 1) : 0.0);
+        }
     }
     // acid sections: compared with this track's own drops (the median of the full-kick bars), a bar is acid-like when
     // its 16ths are filled in, its bass-register notes keep changing and it has a sawtooth harmonic ladder;

@@ -37,9 +37,16 @@ struct Analysis
         float centroid = 0;    // 200 Hz - 3 kHz centre
         int noteChanges = 0;   // bass-register note changes between the kicks
         float ladder = 0;      // sawtooth harmonic ladder strength
+        int snareMask = 0;     // 16 bits: steps with a snare / clap hit (a noisy burst at 1.5-8 kHz)
+        float riseTrend = 0;   // how far the pitched peak climbs over the bar (semitones): sweeps and risers
+        float vocLevel = -120; // 300-3400 Hz level (dB)
+        float f0conf = 0;      // how clearly pitched the 300-3400 Hz band is (a voice: 0.45+)
+        float f0move = 0;      // how much that pitch moves between frames (semitones)
+        float vocFlux = 0;     // how much its spectrum changes (syllables)
     };
     std::vector<BarParts> parts;
     std::vector<std::pair<int, int>> acid;   // detected acid sections (bars, 0-based, inclusive)
+    std::vector<bool> vocalBar;              // per bar: a vocal (filled in by applyLearnedParts, which knows the boxes)
     int key = -1;                   // detected from the low end of the drops: 0 = C .. 11 = B, -1 = not found
     int scale = 0;                  // 0 minor, 1 major
 };

@@ -189,6 +189,28 @@ SampleRef cowbell (double sr)
     return s;
 }
 
+SampleRef vocal (double sr)
+{
+    // a stand-in vocal shot: a short "ah" (a buzzy G with two vowel formants)
+    const int n = (int) (sr * 0.35);
+    auto s = make (n);
+    double ph = 0.0, b1 = 0.0, b2 = 0.0, l1 = 0.0, l2 = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = i / sr;
+        ph += 196.0 * (1.0 + 0.01 * std::sin (2 * kPi * 5.5 * t)) / sr;
+        if (ph >= 1.0) ph -= 1.0;
+        const double src = 2.0 * ph - 1.0;
+        const double f1 = 2.0 * std::sin (kPi * 750.0 / sr), f2 = 2.0 * std::sin (kPi * 1200.0 / sr);
+        l1 += f1 * b1; b1 += f1 * (src - l1 - 0.15 * b1);
+        l2 += f2 * b2; b2 += f2 * (src - l2 - 0.15 * b2);
+        const double env = std::min (1.0, t / 0.02) * (t > 0.25 ? std::max (0.0, 1.0 - (t - 0.25) / 0.1) : 1.0);
+        s->l[(size_t) i] = s->r[(size_t) i] = (float) ((b1 + 0.6 * b2) * env);
+    }
+    normalise (*s);
+    return s;
+}
+
 SampleRef acid (double sr)
 {
     // a stand-in 303-ish note: a saw on G through a resonant low-pass that closes fast
@@ -330,6 +352,7 @@ void Sounds::build (double sampleRate, double bpm, double revCrashBeats)
     set (Role::ScreechRiser, stab (sr));
     set (Role::Rumble, rumble (sr));
     set (Role::Acid, acid (sr));
+    set (Role::Vocal, vocal (sr));
     set (Role::Riser, sweepSound (sr, (int) (sr * 4.0), true));
     set (Role::Downlifter, sweepSound (sr, (int) (sr * 2.0), false));
     // reverse crash: a crash played backwards, exactly revCrashBeats long so it ends on the drop

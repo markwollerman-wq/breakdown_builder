@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.6.1", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.7.0", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -425,6 +425,13 @@ int main (int argc, char** argv)
             int bassNote = -1;
             for (auto& l : p2.song.dropLanes) if (l.role == bb::Role::Bass) bassNote = l.note;
             check (rt && rt->rate == 4 && p2.song.key == 7 && p2.song.scale == 2 && bassNote == 43, "key (G phrygian, Bass on G1) and lane Rate restored");
+            bool lbSame = p2.song.learned.size() == p.song.learned.size() && ! p.song.learned.empty();
+            for (size_t i = 0; lbSame && i < p.song.learned.size(); ++i)
+            {
+                const auto& x = p.song.learned[i]; const auto& y = p2.song.learned[i];
+                lbSame = x.snare == y.snare && x.hat == y.hat && x.open == y.open && x.gap == y.gap && x.vocal == y.vocal;
+            }
+            check (lbSame && p2.song.kickBeats == p.song.kickBeats, "the learned transcription (kicks per beat, bars) is saved with the set");
         }
     }
 
@@ -556,8 +563,8 @@ int main (int argc, char** argv)
                 if (nm == "Screech Riser") srNotes = countNoteOns (*mm->getTrack (t));
                 if (nm == "Rumble") rmNotes = countNoteOns (*mm->getTrack (t));
             }
-            check (tracks == 30 && nms.indexOf ("Screech Riser") == nms.indexOf ("Screech Stab") + 1 && nms.indexOf ("Rumble") == nms.indexOf ("Mid Bass") + 1 && nms.indexOf ("Acid") == nms.indexOf ("Screech Riser") + 1,
-                   "30 tracks: Rumble after Mid Bass, Screech Riser and Acid after Screech Stab");
+            check (tracks == 31 && nms.indexOf ("Vocal") == nms.indexOf ("Acid") + 1 && nms.indexOf ("Screech Riser") == nms.indexOf ("Screech Stab") + 1 && nms.indexOf ("Rumble") == nms.indexOf ("Mid Bass") + 1 && nms.indexOf ("Acid") == nms.indexOf ("Screech Riser") + 1,
+                   "31 tracks: Rumble after Mid Bass, Screech Riser, Acid and Vocal after Screech Stab");
             // the full song in one file: every box, the same 30 tracks, as long as the song
             auto fs = readMidi (pv.fullSongMidiForDrag());
             double lastOn = 0;
@@ -568,8 +575,8 @@ int main (int argc, char** argv)
                     const auto& m = fs->getTrack (t)->getEventPointer (i)->message;
                     if (m.isNoteOn()) { ++fsNotes; lastOn = juce::jmax (lastOn, m.getTimeStamp()); }
                 }
-            check (fs != nullptr && fs->getNumTracks() - 1 == 30 && lastOn > (pv.song.bars - 8) * 4 * 960.0 && fsNotes > 3000,
-                   "DRAG FULL SONG: 30 tracks, " + juce::String (fsNotes) + " notes, up to the mix check");
+            check (fs != nullptr && fs->getNumTracks() - 1 == 31 && lastOn > (pv.song.bars - 8) * 4 * 960.0 && fsNotes > 3000,
+                   "DRAG FULL SONG: 31 tracks, " + juce::String (fsNotes) + " notes, up to the mix check");
             pv.dragMode = 2;
             int hatD = -1;
             for (int i = 0; i < (int) pv.song.dropLanes.size(); ++i) if (pv.song.dropLanes[(size_t) i].role == bb::Role::ClosedHat) hatD = i;

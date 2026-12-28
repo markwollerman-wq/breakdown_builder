@@ -41,12 +41,12 @@ BoxType breakTypeForLength (int bars);   // 1-3 Small mini, 4-6 Mini, 7-12 Fille
 // ---------------------------------------------------------------- sound roles and lanes
 enum class Role { Kick, KickThin, Snare, Clap, Toms, ClosedHat, OpenHat, Ride, GhostSnare, Rim, Shaker, Conga, Cowbell,
                   Tambourine, MetalHit, Crash, Impact, Stab, Riser, RevCrash, Downlifter,
-                  KickSecondary, KickThird, KickRolling, Bass, MidBass, HardcoreStab, ScreechRiser, Rumble, Acid, Count };
+                  KickSecondary, KickThird, KickRolling, Bass, MidBass, HardcoreStab, ScreechRiser, Rumble, Acid, Vocal, Count };
 inline bool isKickRole (Role r) { return r == Role::Kick || r == Role::KickSecondary || r == Role::KickThird || r == Role::KickRolling; }
 inline bool isBassRole (Role r) { return r == Role::Bass || r == Role::MidBass; }
 inline bool isMarkerRole (Role r) { return r == Role::Crash || r == Role::Impact || r == Role::Toms || r == Role::Riser || r == Role::RevCrash || r == Role::Downlifter; }
 // lanes the Dice lanes switch can bring in or leave out (not the backbone: kicks, bass, closed hat, clap; not the markers)
-inline bool isDiceOptional (Role r) { return ! isKickRole (r) && ! isBassRole (r) && ! isMarkerRole (r) && r != Role::ClosedHat && r != Role::Clap && r != Role::KickThin && r != Role::ScreechRiser && r != Role::Rumble && r != Role::Acid; }
+inline bool isDiceOptional (Role r) { return ! isKickRole (r) && ! isBassRole (r) && ! isMarkerRole (r) && r != Role::ClosedHat && r != Role::Clap && r != Role::KickThin && r != Role::ScreechRiser && r != Role::Rumble && r != Role::Acid && r != Role::Vocal; }
 const char* roleName (Role);
 const char* roleId (Role);
 Role roleFromId (const std::string&);
@@ -164,6 +164,17 @@ struct Song
     std::vector<DropLane> dropLanes = defaultDropLanes();
     std::string kickMap;               // learned: one char per bar (K full, k thin, . none, s silent)
     std::string kickBeats;             // learned: one char per beat ('2' full kick, '1' thin, '0' none)
+    // learned: what the track plays in each bar (transcribed from the audio), for replicating breakdowns
+    struct LearnedBar
+    {
+        uint16_t snare = 0;   // 16ths with a snare / clap hit
+        uint16_t hat = 0;     // 16ths with a closed-hat hit
+        bool open = false;    // open hat ringing on the "&"
+        bool riser = false;   // a sweep / riser
+        bool gap = false;     // the drums pause
+        bool vocal = false;   // a vocal
+    };
+    std::vector<LearnedBar> learned;
     std::vector<Shape> shapes;
     int nextUid = 1;
     int key = 0;                       // 0 = C .. 11 = B

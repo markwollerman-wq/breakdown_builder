@@ -85,9 +85,11 @@ int main (int argc, char** argv)
                 int full = 0, thin = 0;
                 for (auto& n : fn)
                     if (fb40.start + (int) std::floor (n.beat / 4.0 + 0.01) == bar) { full += n.lane == BK_Kick; thin += n.lane == BK_KickThin; }
-                if ((c == 'K' && full < 4) || (c == 'k' && thin < 4)) { allK = false; std::printf ("   bar %d (%c): kick %d thin %d\n", bar + 1, c, full, thin); }
+                int want2 = 0, want1 = 0;
+                for (int j = 0; j < 4; ++j) { const char q = song.kickBeats[(size_t) (bar * 4 + j)]; want2 += q == '2'; want1 += q >= '1'; }
+                if ((c == 'K' && full != want2) || (c == 'k' && thin != want1)) { allK = false; std::printf ("   bar %d (%c): kick %d thin %d (track %d/%d)\n", bar + 1, c, full, thin, want2, want1); }
             }
-            CHECK (allK, "follow mode writes your kick returns (full on K bars, thin on k bars)");
+            CHECK (allK, "learned breakdown kicks match the track beat by beat (full on K bars, thin on k bars)");
         }
         CHECK (song.boxes.back().type == BoxType::MixCheck && song.boxes.back().start == 148 && song.boxes.back().len == 8 && song.bars == 156,
                "mix check: 8 bars past the end of the track (bars 149-156)");
@@ -96,6 +98,41 @@ int main (int argc, char** argv)
             const Box& ob = song.boxes[song.boxes.size() - 2];
             const auto ov = generateBox (song, (int) song.boxes.size() - 2);
             CHECK (ob.type == BoxType::Outro && ! ov.empty() && ob.geti ("oStyle") >= 1, "learned outro: made, style %d (%d notes, bars %d-%d)", ob.geti ("oStyle"), (int) ov.size(), ob.start + 1, ob.start + ob.len);
+        }
+        {
+            // round trip: play the learned song's kicks with the built-in sounds, analyse the render, compare beat by beat
+            Sounds snd;
+            snd.build (44100.0, song.bpm, 4.0);
+            const double spb = 60.0 / song.bpm;
+            std::vector<float> render ((size_t) (44100.0 * spb * 4.0 * (song.bars - 8)) + 44100, 0.0f);
+            for (int i = 0; i < (int) song.boxes.size(); ++i)
+            {
+                const Box& bx = song.boxes[(size_t) i];
+                if (bx.type == BoxType::MixCheck) continue;
+                for (auto& n : generateBox (song, i))
+                {
+                    Role r = Role::Count;
+                    if (isDropType (bx.type)) { if (n.lane >= 0 && n.lane < (int) song.dropLanes.size() && isKickRole (song.dropLanes[(size_t) n.lane].role)) r = Role::Kick; if (n.lane == kDropKickThin) r = Role::KickThin; }
+                    else { if (n.lane == BK_Kick) r = Role::Kick; if (n.lane == BK_KickThin) r = Role::KickThin; }
+                    if (r == Role::Count) continue;
+                    auto smp = snd.get (r);
+                    const long at = (long) ((bx.start * 4.0 + n.beat) * spb * 44100.0);
+                    for (size_t k = 0; k < smp->l.size() && at + (long) k < (long) render.size(); ++k)
+                        if (at + (long) k >= 0) render[(size_t) (at + (long) k)] += smp->l[k] * 0.6f * (float) n.vel / 127.0f;
+                }
+            }
+            auto ra = analyseTrack (render, 44100.0, song.bpm);
+            int same = 0, total = 0, sameB = 0, totalB = 0;
+            for (size_t q = 0; q < ra.beatCodes.size() && q < a.beatCodes.size(); ++q)
+            {
+                const bool o2 = a.beatCodes[q] == 2, r2 = ra.beatCodes[q] == 2;
+                ++total; same += o2 == r2;
+                const int bar = (int) q / 4;
+                const int bi = song.boxAtBar (bar);
+                if (bi >= 0 && isBreak (song.boxes[(size_t) bi].type)) { ++totalB; sameB += o2 == r2; }
+            }
+            std::printf ("  round trip (kicks): %.1f%% of beats match the track, %.1f%% in the breakdowns\n", 100.0 * same / std::max (1, total), 100.0 * sameB / std::max (1, totalB));
+            CHECK (total > 400 && same >= total * 0.95 && sameB >= totalB * 0.93, "round trip: the learned kicks played back match the track's kicks");
         }
         {
             // learned parts (Restricted): no clap, open hat only in the middle drops, screech tension in the small minis,
@@ -1067,6 +1104,11 @@ int main (int argc, char** argv)
         for (size_t i2 = 0; i2 < song.dropLanes.size(); ++i2) if (song.dropLanes[i2].role == Role::Stab) stabL = kNumBreakLanes + (int) i2;
         int scat = 0, lastBarHits = 0;
         for (auto& n : generateBox (song, song.boxAtBar (150))) if (n.lane == stabL) { ++scat; if ((int) (n.beat / 4.0) == fl.len - 1) ++lastBarHits; }
+        {
+            int fake = 0;
+            for (int b2 = 88; b2 < 104; ++b2) fake += song.learned[(size_t) b2].vocal ? 1 : 0;
+            CHECK (fake == 0, "Bounce Back: the acid and screech in 89-104 aren't taken for vocals (%d)", fake);
+        }
         CHECK (fl.geti ("acidEnds") == 1 && scat > 4 && lastBarHits == 0, "Bounce Back: screech stabs scatter after the acid in the filler (%d), last bar empty", scat);
         (void) uAcid;
         {
@@ -1103,6 +1145,56 @@ int main (int argc, char** argv)
         int thin = 0;
         if (oi >= 0) for (auto& n : generateBox (song, oi)) thin += n.lane == kDropKickThin;
         CHECK (thin > 0, "Tunnel Vision: the kick goes thin as the low end fades (%d)", thin);
+    }
+    if (argc > 6)
+    {
+        // Tunnel Vision (full): the intro is vocals, then kicks + vocals (the quiet kick from bar 5, out at 12.5), vocals again, drop at 17
+        WavData w;
+        CHECK (readWav (argv[6], w), "read Tunnel Vision (full)");
+        auto a = analyseTrack (w.mono, w.sr);
+        Song song;
+        song.mode = Mode::File;
+        songFromAnalysis (song, a);
+        const Box& in = song.boxes[0];
+        CHECK (in.start == 0 && in.len == 16 && song.boxes[1].type == BoxType::Drop && song.boxes[1].start == 16, "Tunnel Vision: intro bars 1-16, the drop at 17");
+        std::string got, want;
+        for (int bar = 0; bar < 16; ++bar)
+        {
+            int k[4] = { 0, 0, 0, 0 };
+            for (auto& n : generateBox (song, 0))
+                if ((n.lane == BK_Kick || n.lane == BK_KickThin) && (int) std::floor (n.beat / 4.0 + 0.01) == bar)
+                    k[std::clamp ((int) std::lround (std::fmod (n.beat, 4.0)), 0, 3)] = n.lane == BK_Kick ? 2 : 1;
+            for (int j = 0; j < 4; ++j) { got += (char) ('0' + k[j]); const char c = song.kickBeats[(size_t) (bar * 4 + j)]; want += song.kickMap[(size_t) bar] == 'k' ? (c >= '1' ? '1' : '0') : (c == '2' ? '2' : '0'); }
+            got += ' '; want += ' ';
+        }
+        CHECK (got == want, "Tunnel Vision intro kicks as the track:\n    got  %s\n    want %s", got.c_str(), want.c_str());
+        int vocalBars = 0;
+        for (int bar = 0; bar < 16; ++bar) vocalBars += song.learned[(size_t) bar].vocal ? 1 : 0;
+        int vL = -1;
+        for (size_t i2 = 0; i2 < song.dropLanes.size(); ++i2) if (song.dropLanes[i2].role == Role::Vocal) vL = kNumBreakLanes + (int) i2;
+        int vNotes = 0;
+        for (auto& n : generateBox (song, 0)) vNotes += n.lane == vL;
+        CHECK (vocalBars >= 14 && vNotes > 0, "Tunnel Vision: vocals through the intro (%d of 16 bars), the Vocal lane plays them", vocalBars);
+        int dropVocal = 0;
+        for (int bar = 16; bar < 50; ++bar) dropVocal += song.learned[(size_t) bar].vocal ? 1 : 0;
+        CHECK (dropVocal <= 3, "Tunnel Vision: hardly any vocals found in the drops (%d of 34 bars)", dropVocal);
+    }
+    if (argc > 7)
+    {
+        // Crowd Operator (the AIFF, one bar later than the WAV): vocals in the intro, the pause at 32-33, the space before the drop at 40-41
+        WavData w;
+        CHECK (readWav (argv[7], w), "read Crowd Operator (AIFF)");
+        auto a = analyseTrack (w.mono, w.sr);
+        Song song;
+        song.mode = Mode::File;
+        songFromAnalysis (song, a);
+        auto v = [&] (int bar) { return song.learned[(size_t) bar - 1].vocal; };
+        int intro = 0;
+        for (int b2 = 2; b2 <= 9; ++b2) intro += v (b2);
+        CHECK (intro >= 7 && v (32) && v (33) && v (40) && v (41), "Crowd Operator: vocals in the intro (%d of 8), at 32-33 and 40-41", intro);
+        int dropVocal = 0, n = 0;
+        for (int b2 = 42; b2 <= 56; ++b2) { dropVocal += v (b2); ++n; }
+        CHECK (dropVocal <= 2, "Crowd Operator: no vocals found in the drop at 42-56 (%d)", dropVocal);
     }
     {
         // key detection: synthetic hard techno loops in all 24 keys (kick, off-beat bass on the root, a chord stab)

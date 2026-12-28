@@ -1247,25 +1247,28 @@ void BbEditor::layoutPanel()
         }
     if (anyKnob) cy = ky + 96 + 16;
     int col = 0;
-    const int cw = 136;
-    // rows of three; squeezed (down to 31 px) when there are many, so they stay above the lane panel
+    // rows of three (four when there are many), squeezed down to 31 px, so they stay above the lane panel
     int nCombos = shapeBtn.isVisible() ? 1 : 0;
     for (auto& c : ctls) nCombos += c.box != nullptr ? 1 : 0;
-    const int nRows = (nCombos + 2) / 3;
     const int room = (kLeft.getBottom() - 98) - cy;
+    const int nCols = ((nCombos + 2) / 3) * 31 > room ? 4 : 3;
+    const int cw = nCols == 4 ? 99 : 136, gapX = nCols == 4 ? 5 : 6;
+    const int nRows = (nCombos + nCols - 1) / nCols;
     const int pitch = nRows > 0 ? juce::jlimit (31, 40, room / nRows) : 40;
     const int lblH = pitch >= 38 ? 13 : 11, boxH = pitch - lblH - 3;
     for (auto& c : ctls)
         if (c.box != nullptr)
         {
-            const int x = x0 + col * (cw + 6);
+            const int x = x0 + col * (cw + gapX);
             c.label->setBounds (x, cy, cw, lblH);
+            c.label->setFont (wfont (nCols == 4 ? 9.5f : 11.0f, true));
+            c.label->setMinimumHorizontalScale (0.7f);
             c.box->setBounds (x, cy + lblH, cw, boxH);
-            if (++col == 3) { col = 0; cy += pitch; }
+            if (++col == nCols) { col = 0; cy += pitch; }
         }
     if (shapeBtn.isVisible())
     {
-        const int x = x0 + col * (cw + 6);
+        const int x = x0 + col * (cw + gapX);
         shapeBtn.setBounds (x, cy + lblH, cw, boxH);
     }
     lanePanel.setBounds (kLeft.getX() + 6, kLeft.getBottom() - 94, kLeft.getWidth() - 12, 88);
@@ -1336,7 +1339,7 @@ void BbEditor::buildPanel()
     const int uid = idx >= 0 ? proc.song.boxes[(size_t) idx].uid : -1;
     const auto type = idx >= 0 ? proc.song.boxes[(size_t) idx].type : bb::BoxType::Empty;
     // the Screech Riser settings only show when its lane is IN in this box
-    bool srIn = false, acidIn = false, stabIn = false;
+    bool srIn = false, acidIn = false, stabIn = false, vocalIn = false;
     if (idx >= 0)
         for (int li = 0; li < (int) proc.song.dropLanes.size(); ++li)
         {
@@ -1345,9 +1348,10 @@ void BbEditor::buildPanel()
             if (rl == bb::Role::ScreechRiser) srIn = srIn || in;
             if (rl == bb::Role::Acid) acidIn = acidIn || in;
             if (rl == bb::Role::Stab) stabIn = stabIn || in;
+            if (rl == bb::Role::Vocal) vocalIn = vocalIn || in;
         }
     const bool sig = srIn || acidIn || stabIn;
-    const int shown = (srIn ? 1 : 0) | (acidIn ? 2 : 0) | (stabIn ? 4 : 0);
+    const int shown = (srIn ? 1 : 0) | (acidIn ? 2 : 0) | (stabIn ? 4 : 0) | (vocalIn ? 8 : 0);
     if (uid == builtFor && type == builtType && shown == builtShown) return;
     builtShown = shown;
     (void) sig;
@@ -1380,6 +1384,8 @@ void BbEditor::buildPanel()
             if (pd.key.rfind ("sr", 0) == 0 && ! srIn) continue;
             if (pd.key.rfind ("acid", 0) == 0 && ! acidIn) continue;
             if (pd.key == "stabStyle" && ! stabIn) continue;
+            if (pd.key.rfind ("vocal", 0) == 0 && ! vocalIn) continue;
+            if (pd.key == "replicate" && proc.song.scratch()) continue;
             Ctl c;
             c.key = pd.key;
             c.label = std::make_unique<juce::Label>();

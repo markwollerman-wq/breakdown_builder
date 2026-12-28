@@ -57,9 +57,9 @@ BoxType breakTypeForLength (int bars)
 
 static const char* kRoleNames[(int) Role::Count] = { "Kick", "Kick Thin", "Snare", "Clap", "Toms", "Closed Hat", "Open Hat", "Ride", "Ghost Snare", "Rim",
                                                      "Shaker", "Conga/Bongo", "Cowbell", "Tambourine", "Metal Hit", "Crash", "Impact", "Screech Stab",
-                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass", "Mid Bass", "Hardcore Stabs", "Screech Riser", "Rumble", "Acid" };
+                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass", "Mid Bass", "Hardcore Stabs", "Screech Riser", "Rumble", "Acid", "Vocal" };
 static const char* kRoleIds[(int) Role::Count] = { "kick", "kickthin", "snare", "clap", "toms", "chat", "ohat", "ride", "ghost", "rim", "shaker", "conga",
-                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab", "scrriser", "rumble", "acid" };
+                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab", "scrriser", "rumble", "acid", "vocal" };
 const char* roleName (Role r) { return kRoleNames[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 const char* roleId (Role r) { return kRoleIds[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 Role roleFromId (const std::string& s)
@@ -174,6 +174,16 @@ void ensureKickLanes (std::vector<DropLane>& v)
         l.uid = ++maxUid; l.name = roleName (Role::ScreechRiser); l.role = Role::ScreechRiser;
         l.followsKey = true; l.keyOctave = 4;   // the root in octave 4 (F4 in F, where Restricted's screech sits)
         v.insert (stabAt >= 0 ? v.begin() + stabAt + 1 : v.end(), l);
+    }
+    bool hasVocal = false;
+    for (auto& x : v) hasVocal = hasVocal || x.role == Role::Vocal;
+    if (! hasVocal)
+    {
+        // the Vocal lane goes last: it marks where your vocals and vocal shots go (C3: they play at their own pitch)
+        DropLane l;
+        for (auto& x : v) maxUid = std::max (maxUid, x.uid);
+        l.uid = ++maxUid; l.name = roleName (Role::Vocal); l.role = Role::Vocal;
+        v.push_back (l);
     }
     bool hasAcid = false;
     int riserAt = -1;
@@ -315,9 +325,15 @@ const std::vector<ParamDef>& paramsFor (BoxType t)
         v.push_back (choice ("acidCR", "Call & Response", { "Off", "4 + 4", "8 + 4", "8 + 8" }, 0));
         return v;
     };
-    auto withSr = [&withAcid] (std::vector<ParamDef> v)
+    auto withVocal = [] (std::vector<ParamDef> v)
     {
-        v = withAcid (v);
+        v.push_back (choice ("vocalStyle", "Vocal Style", { "Section", "Shots", "Fill" }, 0));
+        return v;
+    };
+    auto withSr = [&withAcid, &withVocal] (std::vector<ParamDef> v)
+    {
+        v = withVocal (withAcid (v));
+        v.push_back (choice ("replicate", "Replicate Track", kOnOff, 1));
         v.push_back (choice ("stabStyle", "Screech Stab Style", { "Shape", "Scatter" }, 0));
         v.push_back (choice ("srLen", "Screech Riser Length", { "2 bars", "4 bars", "6 bars", "8 bars" }, 2));
         v.push_back (choice ("srMute", "Drop-out Mutes Others", kOnOff, 1));
@@ -326,7 +342,7 @@ const std::vector<ParamDef>& paramsFor (BoxType t)
         return v;
     };
     static const std::vector<ParamDef> smallSr = withSr (small), miniSr = withSr (mini), fillerSr = withSr (filler), fullSr = withSr (full), introHalfSr = withSr (introHalf);
-    static const std::vector<ParamDef> dropSr = [&withAcid] { auto v = withAcid (drop); v.push_back (choice ("srTension", "Screech Tension", { "1 bar", "2 bars" }, 0)); return v; }();
+    static const std::vector<ParamDef> dropSr = [&withAcid, &withVocal] { auto v = withVocal (withAcid (drop)); v.push_back (choice ("srTension", "Screech Tension", { "1 bar", "2 bars" }, 0)); return v; }();
     static const std::vector<ParamDef> outroP = [] { auto v = drop; v.push_back (choice ("outroStyle", "Outro Style", { "Auto", "Low-cut fade", "Strip-down", "Kick out, hats ride", "Hard stop" }, 0)); return v; }();
     switch (t)
     {

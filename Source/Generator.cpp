@@ -636,6 +636,30 @@ static AcidOut genAcid (Out& o, const Box& b, int lane, int root, int loopNote, 
     return res;
 }
 
+// the Vocal lane: Section (a long C3 note per vocal section, for a vocal loop or phrase), Shots (a shot on beats 1
+// and 3 of each vocal bar) or Fill (shots in the pauses). On learned tracks it plays the bars where vocals were heard.
+static void genVocal (Out& o, const Song& song, const Box& b, int lane, int note, const std::vector<bool>& quiet)
+{
+    const int style = b.geti ("vocalStyle");
+    const bool learnedTrack = ! song.scratch() && (int) song.learned.size() >= b.start + b.len;
+    std::vector<bool> on ((size_t) b.len, false);
+    for (int i = 0; i < b.len; ++i)
+    {
+        if (style == 2) on[(size_t) i] = learnedTrack ? song.learned[(size_t) (b.start + i)].gap || song.learned[(size_t) (b.start + i)].vocal
+                                                      : (i < (int) quiet.size() && quiet[(size_t) i]);
+        else on[(size_t) i] = learnedTrack ? song.learned[(size_t) (b.start + i)].vocal : true;
+    }
+    for (int i = 0; i < b.len;)
+    {
+        if (! on[(size_t) i]) { ++i; continue; }
+        int e = i;
+        while (e + 1 < b.len && on[(size_t) e + 1]) ++e;
+        if (style == 0) o.add (lane, i * 4.0, 104, (e - i + 1) * 4.0 - 0.05, note);
+        else for (int q = i; q <= e; ++q) { o.add (lane, q * 4.0, 110, 1.5, note); o.add (lane, q * 4.0 + 2.0, 100, 1.5, note); }
+        i = e + 1;
+    }
+}
+
 // screech stabs scattered after the acid: sparse and high, denser and climbing towards the drop, the last bar left empty
 static void genScatter (Out& o, int lane, int root, int fromBar, int toBar, uint32_t seed)
 {
@@ -768,6 +792,14 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
             }
             for (int bar = 0; bar < b.len; ++bar)
                 for (int k = 0; k < 4; ++k) o.add (L, bar * 4.0 + k, 120, 0.25, lane.note);
+            continue;
+        }
+        if (r == Role::Vocal)
+        {
+            if (! b.include.count (lane.uid)) continue;
+            std::vector<bool> quiet ((size_t) b.len, false);
+            if (b.len > 0) quiet[(size_t) b.len - 1] = true;   // Fill in a drop: the last bar, into what comes next
+            genVocal (o, song, b, L, lane.note, quiet);
             continue;
         }
         if (r == Role::Acid)
@@ -1022,7 +1054,7 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
         if (r == Role::Crash || r == Role::Impact) continue;
         const double frac = n.beat - std::floor (n.beat);
         if (swing > 0 && (std::abs (frac - 0.25) < 1e-6 || std::abs (frac - 0.75) < 1e-6)) n.beat += swing * 0.25 * 0.66;
-        if (hum > 0 && ! isKickRole (r) && ! isBassRole (r) && r != Role::ScreechRiser && r != Role::Rumble && r != Role::Acid)
+        if (hum > 0 && ! isKickRole (r) && ! isBassRole (r) && r != Role::ScreechRiser && r != Role::Rumble && r != Role::Acid && r != Role::Vocal)
         {
             if (isStd (n.lane))
             {
@@ -1059,9 +1091,9 @@ void genMixCheck (Out& o, const Song& song, const Box& b)
                 for (int k = 0; k < 4; ++k) o.add ((int) li, bar * 4.0 + k, 110, 0.25, lane.note);
             continue;
         }
-        if (r == Role::Acid)
+        if (r == Role::Acid || r == Role::Vocal)
         {
-            o.add ((int) li, 0.0, 104, b.len * 4.0 - 0.05, kBaseNote);   // your acid loop all through (C3: at its own pitch)
+            o.add ((int) li, 0.0, 104, b.len * 4.0 - 0.05, kBaseNote);   // your acid loop / vocal all through (C3: at its own pitch)
             continue;
         }
         if (r == Role::ScreechRiser)
@@ -1459,6 +1491,16 @@ static void genBreakExtras (Out& o, const Song& song, int index)
         if (! in) continue;
         const Role r = dl.role;
         if (r == Role::ScreechRiser || r == Role::Acid) continue;   // the window above / the acid below
+        if (r == Role::Vocal)
+        {
+            if (! b.include.count (1000 + dl.uid)) continue;
+            // Fill: the bars where the breakdown plays nothing, and the space before the drop
+            std::vector<bool> quiet ((size_t) b.len, false);
+            for (int q = 0; q < b.len; ++q) quiet[(size_t) q] = maxBusy <= 0.0 || barBusy[(size_t) q] <= 0.0;
+            if (b.len > 0) quiet[(size_t) b.len - 1] = true;
+            genVocal (o, song, b, lane, kBaseNote + (kBaseNote - dl.note), quiet);
+            continue;
+        }
         if (r == Role::Stab && scatterFrom >= 0) continue;          // scattered below
         Rng lr (mix32 (b.seed ^ ((uint32_t) dl.uid * 2654435761u), (uint32_t) dl.uid * 191u + 17u));
         if (r == Role::Rumble)
@@ -1541,6 +1583,54 @@ static void genBreakExtras (Out& o, const Song& song, int index)
     }
 }
 
+// ---------------------------------------------------------------- learned breakdowns: what the track plays
+// kicks beat by beat (full, thin on thin bars, nothing where the track has none), snare rolls and builds, hats and
+// open hats, and the pauses - the rest stays as the breakdown engine makes it
+static void replicateLearned (Out& o, const Song& song, const Box& b)
+{
+    if (song.scratch() || b.geti ("replicate") != 1) return;
+    const bool beats = (int) song.kickBeats.size() >= (b.start + b.len) * 4;
+    const bool bars = (int) song.learned.size() >= b.start + b.len;
+    auto inBar = [] (const Note& n, int bar) { const int q = (int) std::floor (n.beat / 4.0 + 1e-6); return q == bar; };
+    if (beats)
+    {
+        o.removeIf ([] (const Note& n) { return n.lane == BK_Kick || n.lane == BK_KickThin; });
+        for (int i = 0; i < b.len; ++i)
+        {
+            const int g = b.start + i;
+            const bool thinBar = g < (int) song.kickMap.size() && song.kickMap[(size_t) g] == 'k';
+            for (int j = 0; j < 4; ++j)
+            {
+                const char c = song.kickBeats[(size_t) (g * 4 + j)];
+                if (thinBar && c >= '1') o.add (BK_KickThin, i * 4.0 + j, 108);
+                else if (c == '2') o.add (BK_Kick, i * 4.0 + j, 118);
+            }
+        }
+    }
+    if (! bars) return;
+    int hatHits = 0;
+    for (int i = 0; i < b.len; ++i) for (int k = 0; k < 16; ++k) hatHits += (song.learned[(size_t) (b.start + i)].hat >> k) & 1;
+    for (int i = 0; i < b.len; ++i)
+    {
+        const auto& L = song.learned[(size_t) (b.start + i)];
+        if (L.snare != 0)
+        {
+            // a roll or build: the track's own hits, getting louder through the bar
+            o.removeIf ([&] (const Note& n) { return (n.lane == BK_Snare || n.lane == BK_Clap) && inBar (n, i); });
+            for (int k = 0; k < 16; ++k) if ((L.snare >> k) & 1) o.add (BK_Snare, i * 4.0 + k * 0.25, 96 + k);
+        }
+        if (hatHits >= 8)
+        {
+            o.removeIf ([&] (const Note& n) { return (n.lane == BK_CHat || n.lane == BK_OHat) && inBar (n, i); });
+            for (int k = 0; k < 16; ++k)
+                if ((L.hat >> k) & 1) o.add (BK_CHat, i * 4.0 + k * 0.25, k % 4 == 0 ? 96 : 84);
+            if (L.open) for (int q = 0; q < 4; ++q) o.add (BK_OHat, i * 4.0 + q + 0.5, 100, 0.5);
+        }
+        if (L.gap)   // the track pauses: the drums rest (the sweeps and effects stay)
+            o.removeIf ([&] (const Note& n) { return inBar (n, i) && n.lane < kNumBreakLanes && n.lane != BK_Riser && n.lane != BK_RevCrash && n.lane != BK_Down; });
+    }
+}
+
 // outros: Strip-down (the lanes leave in stages), Low-cut fade (everything stays, the low end fades and the kick
 // thins out), Kick out, hats ride (the hats carry the last bars) or Hard stop (everything to the end) - learned from
 // the track (Auto) or chosen
@@ -1600,18 +1690,7 @@ static std::vector<Note> generateRaw (const Song& song, int index, const GenOpti
             const std::string lay = fullLayout (song, index, opt);
             Rng r2 (mix32 (b.seed, 99u));
             renderLayout (o, b, lay, false, r2, opt);   // follow mode writes your kick returns too (full on K bars, thin on k bars)
-            if (fullMode (song, index) == "follow")
-                for (int i = 0; i < b.len; ++i)
-                {
-                    // and your single kicks (a boom on the downbeat every other bar, hits into the build) on their own beats
-                    const char c = lay[(size_t) i];
-                    if (c != '.' && c != 'F' && c != 'b') continue;
-                    for (int j = 0; j < 4; ++j)
-                    {
-                        const size_t k = (size_t) ((b.start + i) * 4 + j);
-                        if (k < song.kickBeats.size() && song.kickBeats[k] == '2') o.add (BK_Kick, i * 4.0 + j, 118);
-                    }
-                }
+
             break;
         }
         case BoxType::Drop:
@@ -1657,6 +1736,7 @@ static std::vector<Note> generateRaw (const Song& song, int index, const GenOpti
         case BoxType::MixCheck: genMixCheck (o, song, b); break;
         case BoxType::Empty: break;
     }
+    if (isBreak (b.type)) replicateLearned (o, song, b);
     if (isBreak (b.type)) genBreakExtras (o, song, index);
     std::sort (o.v.begin(), o.v.end(), [] (const Note& x, const Note& y) { return x.beat < y.beat || (! (y.beat < x.beat) && x.lane < y.lane); });
     return o.v;

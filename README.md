@@ -101,10 +101,20 @@ When the plugin learns a track it sets every box up to match it - automatically;
 - **Clap / Snare:** muted in drops where the track has no clap on 2 and 4.
 - **Open Hat:** IN on every off-beat where it rings on the "&"; out where it doesn't.
 - **Closed Hat:** 16ths, off-beat 8ths or 1/8 to match the track.
-- **Kicks in breakdowns:** your kick returns are written as they are - full 4/4, thin 4/4 (Kick Thin) or single kicks on their own beats.
+- **Breakdowns replicate the track** (every breakdown-type box: intro, minis, filler, full; **Replicate Track** on the box, on by default):
+  - **Kicks beat by beat:** full kicks where the track has them, Kick Thin on thin bars, nothing where its kick is silent (the plugin's own kick builds only where your track has them). Round trip on Restricted: the learned kicks played back match the track on 98.5% of beats (99.7% in the breakdowns).
+  - **Snare rolls and builds:** the track's hits in dense bars (6+ hits); elsewhere the snare stays generated (scattered hits in a full mix aren't reliable yet).
+  - **Hats and open hats** as heard, and the **pauses** (the drums rest where the track's drums rest).
+  - Sweeps, screech hits and crashes stay generated for now.
 - **Screech:** tension in the small minis where the track has a screech; the fake drop (Screech Riser) lined up with your kick returns inside the breakdown, keeping their kicks, with the drop-out where your kicks stop (or a drop-out bar heard in the audio when there are no kicks).
 - **Acid:** the Acid lane IN where the acid plays (from the bar it starts to the bar it ends). The detector compares each bar with the track's own drops (filled 16ths, changing notes, a sawtooth harmonic ladder); because it loses the acid while it climbs out, an acid that ends near a breakdown carries 4 bars into it and hands over to screech stabs. Tested on Bounce Back (acid 89-152 found as 88-152) and Restricted (no acid, none found); check it on your tracks.
 - **Outro:** its type (Low-cut fade, Strip-down, Kick out with hats riding, Hard stop), where the kick stops and where the low end fades. A fading tail of the last drop moves into the outro.
+
+## Vocal lane
+
+Last of the drop lanes (C3: your vocal plays at its own pitch). It marks where vocals and vocal shots go - often the "blank" spots in intros and breakdowns are vocals. **Vocal Style** (shown when it's IN): **Section** (a long note per vocal section, for a vocal loop or phrase), **Shots** (a shot on beats 1 and 3 of each vocal bar) or **Fill** (shots in the pauses and the space before the drop).
+
+On learned tracks it's placed automatically where vocals are heard: a voice on its own (clearly pitched, the pitch moving, the spectrum changing syllable by syllable), the **gap rule** (the drums pause and something voice-like fills the space) and, in intros, the **bridge** (a vocal near both ends carries on under the kicks in between). Never where acid was found. Tested on Crowd Operator (intro, 32-33, 40-41), Tunnel Vision (the whole intro, vocals with the kick under them) and Bounce Back (its acid breakdown isn't taken for vocals). Untick it where it's wrong.
 
 ## Acid lane
 
@@ -127,7 +137,7 @@ A breakdown box lists every track, in the same order as the drops. The breakdown
 - **Drops drag: This section** (bottom right): drop boxes drag just the selected box instead, as a clip covering only its bars, like a breakdown, with the same notes as that part of the whole-song clip. Drop it at the box's first bar (shown in the plugin). DRAG ALL LANES then gives all lanes of just that box, and it works on the mix check too. Handy for re-dicing one drop: drop the new section over the old one.
 - **Breakdown boxes:** each lane drags out just that breakdown, as its own clip covering only the breakdown's bars. Drop it at the breakdown's first bar (shown in the plugin) **onto the same track as that sound's drop clip**: the drop clips leave a gap there, so it fills the gap and nothing is overwritten.
 - **DRAG ALL LANES:** every lane in one multi-track MIDI file. It's the whole song (drops only, from bar 1) on a drop box, or this breakdown (at its bar) on a breakdown box.
-- **Every multi-track file has the same tracks in the same order**, blank where a box has nothing: every enabled drop lane in the lane manager's order (the four kick lanes first, then Kick Thin, Hardcore Stabs, Bass, Mid Bass and Rumble), then the breakdown-only sounds (Riser, Reverse Crash, Downlifter): 30 tracks by default (Acid after Screech Riser). So the breakdown's kick lands on the kick track of the next drop, its snare on the Snare track, and so on. A breakdown note on a drop lane's track uses that lane's MIDI note. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
+- **Every multi-track file has the same tracks in the same order**, blank where a box has nothing: every enabled drop lane in the lane manager's order (the four kick lanes first, then Kick Thin, Hardcore Stabs, Bass, Mid Bass and Rumble), then the breakdown-only sounds (Riser, Reverse Crash, Downlifter): 31 tracks by default (Screech Riser, Acid and Vocal after Screech Stab). So the breakdown's kick lands on the kick track of the next drop, its snare on the Snare track, and so on. A breakdown note on a drop lane's track uses that lane's MIDI note. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
 - **Empty lanes (bottom right):** Ableton skips tracks with no notes when you drag in a multi-track file, which would shift every lane below. So every empty lane gets a keep-alive and arrives as its own clip:
   - **Silent message** (default): one controller message that does nothing (CC 20). Empty lanes arrive as empty clips, with no sound.
   - **Tiny note:** if lanes still shift with the silent message, choose this. Each empty lane gets one note on the lowest key (C-2) at velocity 1, one tick long.
@@ -187,6 +197,7 @@ Plugin tests: add `-DBB_BUILD_TESTS=ON`, then run `BbTest out full_track.wav [8b
 
 ## Versions
 
+- **v1.7.0:** Learned breakdowns replicate the track: kicks beat by beat in every breakdown-type box (intros too), snare rolls and builds, hats, open hats and pauses (Replicate Track switch); round-trip check of the kicks. Vocal lane (Section / Shots / Fill), placed automatically on learned tracks. Box settings go to four columns when there are many. 31 tracks.
 - **v1.6.1:** Learned breakdowns write your kick returns (full kicks on 4/4 bars, Kick Thin on thin bars, and single kicks on their own beats, like Bounce Back's downbeat every other bar) - before, follow mode left them out. The learned fake drop lines up with your kick returns, keeps their kicks and puts the drop-out where your kicks stop (or none).
 - **v1.6.0:** Learning the parts (clap, hats, open hat, screech tension and fake drop, acid, outro type) sets every box up automatically. Acid lane (Loop / Phrase / Line, Climb, Ends Into screech stabs, Call & Response). Screech Stab Scatter. Outro styles, also on learned tracks (they're made now, not left empty). DRAG FULL SONG and Full song lane drags. 30 tracks.
 - **v1.5.0:** Screech Riser lane (the Restricted fake drop in breakdowns, Fall/Climb tension at the end of drops) and Rumble lane. Fake-drop switches on breakdown boxes. 29 tracks.
