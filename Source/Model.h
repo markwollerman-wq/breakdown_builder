@@ -136,6 +136,7 @@ struct Box
     std::set<int> standard;            // drop lanes (by uid) playing their standard groove: the dice leaves them alone
     std::map<int, std::vector<Note>> locked;   // lanes locked: their notes are kept as they are
     std::map<int, LaneSet> laneSets;   // lane panel settings (drop lanes by uid, breakdown lanes by index)
+    std::map<int, int> userPat;        // your own pattern on a lane (key as laneSets) -> index in Song::patterns
 
     double get (const std::string& key) const;
     int geti (const std::string& key) const { return (int) std::lround (get (key)); }
@@ -175,6 +176,16 @@ struct Song
         bool vocal = false;   // a vocal
     };
     std::vector<LearnedBar> learned;
+    // your own patterns, loaded from MIDI files (kept with the set)
+    struct UserPattern
+    {
+        std::string name;
+        int bars = 1;               // 1, 2, 4 or 8 bars: loops in step with the phrases
+        int baseNote = 60;          // the lowest note: on key lanes it stands for the key's root
+        int humanise = 0;           // 0 off (as written), 1 velocity, 2 velocity + timing
+        std::vector<Note> notes;    // beats within the pattern
+    };
+    std::vector<UserPattern> patterns;
     std::vector<Shape> shapes;
     int nextUid = 1;
     int key = 0;                       // 0 = C .. 11 = B

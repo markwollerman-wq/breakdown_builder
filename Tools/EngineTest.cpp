@@ -1196,6 +1196,161 @@ int main (int argc, char** argv)
         for (int b2 = 42; b2 <= 56; ++b2) { dropVocal += v (b2); ++n; }
         CHECK (dropVocal <= 2, "Crowd Operator: no vocals found in the drop at 42-56 (%d)", dropVocal);
     }
+    std::printf ("Your own patterns\n");
+    {
+        auto mk = [] (std::vector<std::tuple<double, int, int>> hits)
+        {
+            std::vector<Note> v;
+            for (auto& h : hits) { Note n; n.beat = std::get<0> (h); n.note = std::get<1> (h); n.vel = std::get<2> (h); n.len = 0.25; v.push_back (n); }
+            return v;
+        };
+        // open hats on the off-beats, all at 100: 1 bar, not humanised yet
+        auto ohNotes = mk ({ { 0.5, 46, 100 }, { 1.5, 46, 100 }, { 2.5, 46, 100 }, { 3.5, 46, 100 } });
+        auto oh = makeUserPattern ("my open hat", ohNotes, 4.0);
+        CHECK (oh.bars == 1 && oh.notes.size() == 4 && oh.humanise == 1, "1-bar pattern, all at one velocity: humanise Velocity by default (%d bars, hum %d)", oh.bars, oh.humanise);
+        auto varied = makeUserPattern ("v", mk ({ { 0, 36, 120 }, { 1, 36, 96 }, { 2, 36, 110 }, { 3, 36, 90 } }), 0);
+        CHECK (varied.humanise == 0, "varied velocities: humanise Off by default");
+        auto offGrid = makeUserPattern ("g", mk ({ { 0.03, 36, 100 }, { 1, 36, 100 } }), 0);
+        CHECK (offGrid.humanise == 0, "notes off the grid: humanise Off by default");
+        auto four = makeUserPattern ("4bar", mk ({ { 32.0, 40, 100 }, { 44.5, 43, 100 } }), 48.0);
+        CHECK (four.bars == 4 && four.notes.front().beat < 1e-9 && std::abs (four.notes.back().beat - 12.5) < 1e-9, "a clip from later in the song starts at its first bar, 4 bars (%d)", four.bars);
+        CHECK (makeUserPattern ("x", mk ({ { 0, 36, 100 }, { 5, 36, 100 } }), 0).bars == 2 && makeUserPattern ("x", mk ({ { 0, 36, 100 }, { 9, 36, 100 } }), 0).bars == 4, "6- and 10-beat patterns loop as 2 and 4 bars");
+
+        Song s;
+        s.mode = Mode::Scratch;
+        applyTemplate (s, "Hard techno track");
+        auto laneOfRole = [&] (Role r) { for (size_t i = 0; i < s.dropLanes.size(); ++i) if (s.dropLanes[i].role == r) return (int) i; return -1; };
+        int di = -1;
+        for (size_t i = 0; i < s.boxes.size(); ++i) if (s.boxes[i].type == BoxType::Drop && s.boxes[i].len >= 16) { di = (int) i; break; }
+        const int ohL = laneOfRole (Role::OpenHat), snL = laneOfRole (Role::Snare), bassL = laneOfRole (Role::Bass), chL = laneOfRole (Role::ClosedHat);
+        Box& d = s.boxes[(size_t) di];
+        d.set ("humanize", 0);
+        editLaneSet (s, di, ohL).entry = 9;   // the open hat comes in at bar 9
+        const auto gen = generateBox (s, di);
+        const int pi = addUserPattern (s, oh);
+        CHECK (addUserPattern (s, oh) == pi && s.patterns.size() == 1, "the same pattern loaded twice is kept once");
+        CHECK (setUserPattern (s, di, ohL, pi, 0) == 1 && userPatternFor (s, di, ohL) == pi, "pattern on the open hat in this box");
+        const auto with = generateBox (s, di);
+        std::set<int> genBars, patBars;
+        for (auto& n : gen) if (n.lane == ohL) genBars.insert ((int) std::floor (n.beat / 4.0 + 0.01));
+        bool exact = true;
+        for (auto& n : with)
+            if (n.lane == ohL)
+            {
+                patBars.insert ((int) std::floor (n.beat / 4.0 + 0.01));
+                const double f = n.beat - std::floor (n.beat);
+                exact = exact && std::abs (f - 0.5) < 1e-6 && n.vel == 100;
+            }
+        CHECK (! genBars.empty() && patBars == genBars && genBars.size() < (size_t) d.len, "your open hat plays in exactly the %zu bars the engine's did (of %d), not the others", genBars.size(), d.len);
+        CHECK (exact, "humanise knob at 0: your pattern exactly as written");
+        bool othersSame = true;
+        { std::vector<Note> a, b2; for (auto& n : gen) if (n.lane != ohL && n.lane != chL) a.push_back (n); for (auto& n : with) if (n.lane != ohL && n.lane != chL) b2.push_back (n);
+          othersSame = a.size() == b2.size(); }
+        CHECK (othersSame, "the other lanes stay as they were");
+
+        // fills stay: snare pattern in a drop with fills at full
+        d.set ("fills", 100);
+        const auto genF = generateBox (s, di);
+        const int sp = addUserPattern (s, makeUserPattern ("snare", mk ({ { 1, 38, 100 }, { 3, 38, 100 } }), 4.0));
+        setUserPattern (s, di, snL, sp, 0);
+        d.include.insert (s.dropLanes[(size_t) snL].uid);
+        const auto withF = generateBox (s, di);
+        int fillNotes = 0, kept = 0;
+        for (auto& n : genF)
+        {
+            if (n.lane != snL) continue;
+            const int bar = (int) std::floor (n.beat / 4.0 + 0.01);
+            const double inBar = n.beat - bar * 4.0;
+            if (bar % 8 == 7 && inBar >= 2.0 - 1e-6 && std::abs (inBar - std::round (inBar)) > 1e-6)
+            {
+                ++fillNotes;
+                for (auto& m : withF) if (m.lane == snL && std::abs (m.beat - n.beat) < 1e-6) { ++kept; break; }
+            }
+        }
+        CHECK (fillNotes > 0 && kept == fillNotes, "the engine's snare fills stay (%d of %d fill hits kept)", kept, fillNotes);
+        d.include.erase (s.dropLanes[(size_t) snL].uid);
+        setUserPattern (s, di, snL, -1, 0);
+        d.set ("fills", 50);
+
+        // partly played bars: comes in during beat 3 of bar 2, stops after beat 2 of bar 5
+        {
+            std::vector<Note> v;
+            for (double b = 4.0 + 2.25; b < 4.0 * 4 + 1.0; b += 0.5) { Note n; n.lane = ohL; n.beat = b; n.len = 0.25; n.vel = 90; n.note = 46; v.push_back (n); }
+            auto out = applyUserPatternTo (v, s, di, ohL, pi);
+            std::vector<double> at;
+            for (auto& n : out) if (n.lane == ohL) at.push_back (n.beat);
+            const std::vector<double> want { 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5, 13.5, 14.5, 15.5, 16.5 };
+            CHECK (at == want, "a bar it comes into halfway and a bar it leaves early play your pattern only there (%zu hits)", at.size());
+        }
+        // key lanes: written in C, played in the song's key
+        {
+            s.key = 7; applyKey (s);
+            const int bp = addUserPattern (s, makeUserPattern ("bass", mk ({ { 0.5, 36, 100 }, { 1.5, 43, 100 }, { 2.5, 39, 100 } }), 4.0));
+            std::vector<Note> v;
+            for (int b = 0; b < 4; ++b) { Note n; n.lane = bassL; n.beat = b + 0.5; n.vel = 100; n.note = s.dropLanes[(size_t) bassL].note; v.push_back (n); }
+            auto out = applyUserPatternTo (v, s, di, bassL, bp);
+            const int root = s.dropLanes[(size_t) bassL].note;
+            std::vector<int> notes;
+            for (auto& n : out) if (n.lane == bassL) notes.push_back (n.note - root);
+            CHECK (root % 12 == 7 && notes == std::vector<int> ({ 0, 7, 3 }), "bass pattern written in C plays from G, same intervals (root %d)", root);
+        }
+        // humanise: velocity follows the knob; timing only when asked
+        {
+            d.set ("humanize", 60);
+            const int hp = addUserPattern (s, makeUserPattern ("hats16", [] { std::vector<Note> v; for (int i = 0; i < 16; ++i) { Note n; n.beat = i * 0.25; n.note = 42; n.vel = 100; n.len = 0.25; v.push_back (n); } return v; }(), 4.0));
+            setUserPattern (s, di, chL, hp, 0);
+            auto v1 = generateBox (s, di);
+            double on = 0, off = 0; int non = 0, noff = 0; bool grid = true;
+            for (auto& n : v1) if (n.lane == chL)
+            {
+                const double f = n.beat * 4.0;
+                grid = grid && std::abs (f - std::round (f)) < 1e-6;
+                if (std::abs (n.beat - std::round (n.beat)) < 1e-6) { on += n.vel; ++non; } else { off += n.vel; ++noff; }
+            }
+            CHECK (non > 0 && noff > 0 && on / non > off / noff + 10 && grid, "Velocity: accents on the beat (%.0f vs %.0f), timing on the grid", non ? on / non : 0, noff ? off / noff : 0);
+            s.patterns[(size_t) hp].humanise = 2;
+            auto v2 = generateBox (s, di);
+            int offGridN = 0;
+            for (auto& n : v2) if (n.lane == chL && std::abs (n.beat * 4.0 - std::round (n.beat * 4.0)) > 1e-4) ++offGridN;
+            CHECK (offGridN > 0, "Velocity + Timing: small timing shifts (%d hits moved)", offGridN);
+            s.patterns[(size_t) hp].humanise = 0;
+            auto v3 = generateBox (s, di);
+            bool asWritten = true;
+            for (auto& n : v3) if (n.lane == chL) asWritten = asWritten && n.vel == 100;
+            CHECK (asWritten, "Off: velocities as written even with the Humanise knob up");
+            setUserPattern (s, di, chL, -1, 0);
+            d.set ("humanize", 0);
+        }
+        // where it applies
+        {
+            int drops = 0, breaks = 0;
+            for (auto& b : s.boxes) { drops += isDropType (b.type) && b.type != BoxType::MixCheck; breaks += isBreak (b.type); }
+            const int n1 = setUserPattern (s, di, ohL, pi, 1);
+            CHECK (n1 == drops, "All drops: every drop-type box but the mix check (%d of %d)", n1, drops);
+            CHECK (setUserPattern (s, di, ohL, pi, 2) == 0, "the open hat isn't a breakdown IN lane: All breakdowns changes nothing");
+            const int stL = laneOfRole (Role::Stab);
+            const int n3 = setUserPattern (s, di, stL, pi, 3);
+            CHECK (n3 == drops + breaks, "Screech Stab: drops and breakdowns (%d of %d)", n3, drops + breaks);
+            int bi = -1;
+            for (size_t i = 0; i < s.boxes.size(); ++i) if (isBreak (s.boxes[i].type)) { bi = (int) i; break; }
+            CHECK (userPatternFor (s, bi, kNumBreakLanes + stL) >= 0 && ! userPatternAllowed (s, bi, BK_Snare) && userPatternAllowed (s, bi, kNumBreakLanes + stL), "breakdowns: IN lanes only, not the engine's own (Snare)");
+            CHECK (setUserPattern (s, di, ohL, -1, 1) == drops, "back to generated in every drop");
+            // a breakdown with the stab IN plays your pattern where the stab plays
+            s.boxes[(size_t) bi].include.insert (1000 + s.dropLanes[(size_t) stL].uid);
+            setUserPattern (s, bi, kNumBreakLanes + stL, pi, 0);
+            auto bv = generateBox (s, bi);
+            bool allOff = true; int cnt = 0;
+            for (auto& n : bv) if (n.lane == kNumBreakLanes + stL) { ++cnt; const double f = n.beat - std::floor (n.beat); allOff = allOff && std::abs (f - 0.5) < 0.02; }
+            CHECK (allOff, "breakdown IN lane plays your pattern (%d hits)", cnt);
+        }
+        // mutes and locks still win
+        {
+            setUserPattern (s, di, ohL, pi, 0);
+            setLaneMuted (s, di, ohL, true);
+            CHECK (countLane (generateBox (s, di), ohL) == 0, "M still mutes a lane with your pattern");
+            setLaneMuted (s, di, ohL, false);
+        }
+    }
     {
         // key detection: synthetic hard techno loops in all 24 keys (kick, off-beat bass on the root, a chord stab)
         const double sr = 44100;

@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.7.0", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.7.1", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -387,6 +387,45 @@ int main (int argc, char** argv)
         check (p.boxNotes (full).size() > 0 && b.hist.size() == 3, "dice history " + juce::String ((int) b.hist.size()) + " (was " + juce::String ((int) before) + " notes)");
     }
 
+    std::cout << "Your own patterns (MIDI file)" << std::endl;
+    int patDrops = 0, ohLane = -1;
+    {
+        // a 1-bar open hat clip the way Ableton writes it: one track, the clip's end as the end of the track
+        juce::MidiFile mf;
+        mf.setTicksPerQuarterNote (96);
+        juce::MidiMessageSequence seq;
+        for (int i = 0; i < 4; ++i)
+        {
+            seq.addEvent (juce::MidiMessage::noteOn (1, 46, (juce::uint8) 100), 48 + i * 96);
+            seq.addEvent (juce::MidiMessage::noteOff (1, 46), 48 + i * 96 + 24);
+        }
+        seq.addEvent (juce::MidiMessage::endOfTrack(), 384);
+        mf.addTrack (seq);
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bb_pat_test");
+        dir.createDirectory();
+        auto f = dir.getChildFile ("My Open Hat.mid");
+        { f.deleteFile(); juce::FileOutputStream os (f); mf.writeTo (os); }
+        auto lib = BbProcessor::patternFolder().getChildFile ("My Open Hat.mid");
+        const bool hadLib = lib.existsAsFile();
+        juce::String err;
+        const int pi = p.loadPattern (f, err);
+        check (pi >= 0 && p.song.patterns[(size_t) pi].bars == 1 && p.song.patterns[(size_t) pi].notes.size() == 4 && p.song.patterns[(size_t) pi].humanise == 1
+               && p.song.patterns[(size_t) pi].name == "My Open Hat", "MIDI pattern read: 1 bar, 4 hits, humanise Velocity " + err);
+        check (lib.existsAsFile(), "a copy went into Music/WOLLER/Breakdown Builder/Patterns");
+        if (! hadLib) lib.deleteFile();
+        juce::String err2;
+        auto bad = dir.getChildFile ("empty.mid");
+        { bad.deleteFile(); juce::MidiFile e; e.setTicksPerQuarterNote (96); juce::MidiMessageSequence q; q.addEvent (juce::MidiMessage::endOfTrack(), 384); e.addTrack (q); juce::FileOutputStream os (bad); e.writeTo (os); }
+        check (p.loadPattern (bad, err2) < 0 && err2.contains ("no notes"), "a MIDI file with no notes is refused: " + err2);
+        int di = -1;
+        for (size_t i = 0; i < p.song.boxes.size(); ++i) if (p.song.boxes[i].type == bb::BoxType::Drop) { di = (int) i; break; }
+        for (size_t i = 0; i < p.song.dropLanes.size(); ++i) if (p.song.dropLanes[i].role == bb::Role::OpenHat) ohLane = (int) i;
+        patDrops = bb::setUserPattern (p.song, di, ohLane, pi, 1);
+        p.songChanged();
+        check (patDrops > 0 && bb::userPatternFor (p.song, di, ohLane) == pi, "pattern on the open hat in every drop (" + juce::String (patDrops) + " boxes)");
+        dir.deleteRecursively();
+    }
+
     std::cout << "Ableton set save / reopen" << std::endl;
     {
         juce::MemoryBlock st;
@@ -398,6 +437,12 @@ int main (int argc, char** argv)
         p2.setStateInformation (st.getData(), (int) st.getSize());
         waitAnalysis (p2);
         check (timelineString (p2.song) == timelineString (p.song) && p2.selectedUid == p.selectedUid, "timeline and selection restored");
+        {
+            int n = 0;
+            for (size_t i = 0; i < p2.song.boxes.size(); ++i) n += bb::userPatternFor (p2.song, (int) i, ohLane) >= 0 && bb::isDropType (p2.song.boxes[i].type);
+            check (p2.song.patterns.size() == p.song.patterns.size() && ! p2.song.patterns.empty() && p2.song.patterns[0].notes.size() == p.song.patterns[0].notes.size()
+                   && p2.song.patterns[0].humanise == p.song.patterns[0].humanise && n == patDrops, "your patterns and where they play are saved with the set");
+        }
         bool same = true;
         for (int i = 0; i < (int) p.song.boxes.size(); ++i)
         {
@@ -535,6 +580,21 @@ int main (int argc, char** argv)
         be->select (pv.song.boxes[(size_t) pv.song.boxAtBar (100)].uid);
         pump (150);
         snapshot (*ed, outDir.getChildFile ("screenshot_drop.png"));
+        {
+            // your own open hat pattern in this drop: the USR marker on the lane
+            bb::Song::UserPattern up;
+            up.name = "My Open Hat"; up.bars = 1; up.humanise = 1;
+            for (int i = 0; i < 4; ++i) { bb::Note n; n.beat = i + 0.5; n.note = 46; n.vel = 100; n.len = 0.25; up.notes.push_back (n); }
+            int oh = -1;
+            for (size_t i = 0; i < pv.song.dropLanes.size(); ++i) if (pv.song.dropLanes[i].role == bb::Role::OpenHat) oh = (int) i;
+            const int md = pv.song.boxAtBar (100);
+            bb::setUserPattern (pv.song, md, oh, bb::addUserPattern (pv.song, up), 0);
+            be->edited();
+            pump (150);
+            snapshot (*ed, outDir.getChildFile ("screenshot_pattern.png"));
+            bb::setUserPattern (pv.song, md, oh, -1, 0);
+            be->edited();
+        }
         be->select (pv.song.boxes[(size_t) pv.song.boxAtBar (15)].uid);
         pump (150);
         snapshot (*ed, outDir.getChildFile ("screenshot_smallmini.png"));

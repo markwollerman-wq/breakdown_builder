@@ -1028,6 +1028,13 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
             lk.setProperty ("notes", notesToString (kv.second), nullptr);
             x.appendChild (lk, nullptr);
         }
+        for (auto& kv : b.userPat)
+        {
+            juce::ValueTree up ("UserPat");
+            up.setProperty ("key", kv.first, nullptr);
+            up.setProperty ("pat", kv.second, nullptr);
+            x.appendChild (up, nullptr);
+        }
         for (auto& kv : b.laneSets)
         {
             const auto& l = kv.second;
@@ -1050,6 +1057,18 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
         boxes.appendChild (x, nullptr);
     }
     st.appendChild (boxes, nullptr);
+    juce::ValueTree pats ("Patterns");
+    for (auto& p : song.patterns)
+    {
+        juce::ValueTree x ("Pattern");
+        x.setProperty ("name", juce::String (p.name), nullptr);
+        x.setProperty ("bars", p.bars, nullptr);
+        x.setProperty ("base", p.baseNote, nullptr);
+        x.setProperty ("hum", p.humanise, nullptr);
+        x.setProperty ("notes", notesToString (p.notes), nullptr);
+        pats.appendChild (x, nullptr);
+    }
+    st.appendChild (pats, nullptr);
     juce::ValueTree lanes ("Lanes");
     lanes.setProperty ("kickLanes", 3, nullptr);   // v1.4.0: kick, Hardcore Stabs and bass lanes are in this list
     for (auto& l : song.dropLanes)
@@ -1154,6 +1173,8 @@ void BbProcessor::setStateInformation (const void* data, int size)
                 const int key = lk.getProperty ("key");
                 b.locked[key] = notesFromString (lk.getProperty ("notes").toString(), key);
             }
+            else if (lk.hasType ("UserPat"))
+                b.userPat[(int) lk.getProperty ("key")] = (int) lk.getProperty ("pat");
             else if (lk.hasType ("LaneSet"))
             {
                 bb::LaneSet l;
@@ -1194,6 +1215,18 @@ void BbProcessor::setStateInformation (const void* data, int size)
         }
         if ((int) lanes.getProperty ("kickLanes", 0) < 3) bb::ensureKickLanes (s.dropLanes);   // saved before v1.4.0
     }
+    for (auto x : st.getChildWithName ("Patterns"))
+    {
+        bb::Song::UserPattern p;
+        p.name = x.getProperty ("name").toString().toStdString();
+        p.bars = juce::jlimit (1, 8, (int) x.getProperty ("bars", 1));
+        p.baseNote = x.getProperty ("base", 60);
+        p.humanise = juce::jlimit (0, 2, (int) x.getProperty ("hum", 0));
+        p.notes = notesFromString (x.getProperty ("notes").toString(), 0);
+        s.patterns.push_back (p);
+    }
+    for (auto& b : s.boxes)
+        for (auto it = b.userPat.begin(); it != b.userPat.end();) it = it->second < 0 || it->second >= (int) s.patterns.size() ? b.userPat.erase (it) : std::next (it);
     for (auto x : st.getChildWithName ("Shapes")) s.shapes.push_back ({ x.getProperty ("name").toString().toStdString(), x.getProperty ("bars").toString().toStdString() });
     bb::normalise (s);
     bb::applyKey (s);
@@ -1274,6 +1307,61 @@ void BbProcessor::setStateInformation (const void* data, int size)
 }
 
 juce::AudioProcessorEditor* BbProcessor::createEditor() { return new BbEditor (*this); }
+
+// ---------------------------------------------------------------- your own patterns
+juce::File BbProcessor::patternFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("WOLLER").getChildFile ("Breakdown Builder").getChildFile ("Patterns");
+}
+
+bool BbProcessor::readPatternFile (const juce::File& file, bb::Song::UserPattern& out, juce::String& error)
+{
+    juce::FileInputStream in (file);
+    juce::MidiFile mf;
+    if (! in.openedOk() || ! mf.readFrom (in)) { error = file.getFileName() + " isn't a MIDI file I can read"; return false; }
+    const int tpq = mf.getTimeFormat();
+    if (tpq <= 0) { error = file.getFileName() + " uses SMPTE time, not beats"; return false; }
+    std::vector<bb::Note> notes;
+    double eot = 0;
+    for (int t = 0; t < mf.getNumTracks(); ++t)
+    {
+        juce::MidiMessageSequence seq (*mf.getTrack (t));
+        seq.updateMatchedPairs();
+        for (int i = 0; i < seq.getNumEvents(); ++i)
+        {
+            const auto* ev = seq.getEventPointer (i);
+            const auto& m = ev->message;
+            if (m.isEndOfTrackMetaEvent()) eot = juce::jmax (eot, m.getTimeStamp() / tpq);
+            if (! m.isNoteOn()) continue;
+            bb::Note n;
+            n.beat = m.getTimeStamp() / tpq;
+            n.len = ev->noteOffObject != nullptr ? juce::jmax (1.0 / 64.0, (ev->noteOffObject->message.getTimeStamp() - m.getTimeStamp()) / tpq) : 0.25;
+            n.note = m.getNoteNumber();
+            n.vel = juce::jlimit (1, 127, (int) m.getVelocity());
+            notes.push_back (n);
+        }
+    }
+    if (notes.empty()) { error = file.getFileName() + " has no notes"; return false; }
+    // the clip's length: the end of the track if it lands on a bar line (Ableton writes the clip's loop end there)
+    const double clip = eot > 0 && std::abs (eot / 4.0 - std::round (eot / 4.0)) < 0.01 ? eot : 0.0;
+    out = bb::makeUserPattern (file.getFileNameWithoutExtension().toStdString(), notes, clip);
+    if (out.notes.empty()) { error = file.getFileName() + " has no notes in its first 8 bars"; return false; }
+    return true;
+}
+
+int BbProcessor::loadPattern (const juce::File& file, juce::String& error)
+{
+    bb::Song::UserPattern p;
+    if (! readPatternFile (file, p, error)) return -1;
+    // a copy goes into the library (Music / WOLLER / Breakdown Builder / Patterns) unless it's already there
+    auto dir = patternFolder();
+    if (! file.isAChildOf (dir) && dir.createDirectory())
+    {
+        auto dest = dir.getChildFile (file.getFileName());
+        if (! dest.existsAsFile()) file.copyFileTo (dest);
+    }
+    return bb::addUserPattern (song, p);
+}
 
 #if ! BB_TEST_BUILD
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new BbProcessor(); }

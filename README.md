@@ -110,6 +110,20 @@ When the plugin learns a track it sets every box up to match it - automatically;
 - **Acid:** the Acid lane IN where the acid plays (from the bar it starts to the bar it ends). The detector compares each bar with the track's own drops (filled 16ths, changing notes, a sawtooth harmonic ladder); because it loses the acid while it climbs out, an acid that ends near a breakdown carries 4 bars into it and hands over to screech stabs. Tested on Bounce Back (acid 89-152 found as 88-152) and Restricted (no acid, none found); check it on your tracks.
 - **Outro:** its type (Low-cut fade, Strip-down, Kick out with hats riding, Hard stop), where the kick stops and where the low end fades. A fading tail of the last drop moves into the outro.
 
+## Your own patterns
+
+Have a groove you like better? Put your own pattern on a lane and the plugin plays it **wherever that lane plays**. The engine still decides *where* (energy, build-ups, strip-outs, Comes In At, learned bars); your pattern is *what* plays there.
+
+- **Load:** drag a MIDI file onto a lane name (or a clip straight out of Ableton), or right-click the name → **Load pattern (MIDI file)...**. Then pick **This box / All drops / All breakdowns / Drops and breakdowns**.
+- **Only where the lane plays:** in a 16-bar drop where the open hat plays 8 bars, your pattern plays on those 8 bars. A bar the lane comes into halfway, or leaves before its last beat, gets your pattern only for that part.
+- **Fills stay:** the engine's phrase-end fills (snare runs, tom fills, drop-outs) are kept.
+- **Length:** a 1-bar (4-beat) pattern repeats every bar; 2, 4 or 8 bars loop in step with the box. A clip dragged from later in a song starts at its first bar.
+- **Pitch:** drum lanes play their own note. Key lanes (Bass, Mid Bass, Screech, Acid, Rumble) keep your intervals: write it in C and it plays in the song's key.
+- **Humanise** (right-click the name): **Off** (exactly as written), **Velocity** (accents on the beat, softer off-beats and 16ths) or **Velocity + Timing** (tiny shifts too). The amount follows the box's Humanise knob. When you load a pattern: all notes at one velocity on the grid → Velocity; already varied → Off.
+- **USR** on the lane shows where your pattern is active (it takes the place of STD). The dice and Variation leave it alone. Click **USR** to go back to generated in that box, or right-click → **Back to generated** for every drop or breakdown. M still mutes it and L still locks it.
+- **Where:** every drop lane in drop boxes; in breakdowns the lanes you tick IN (Screech Stab, Ride, Shaker...). The breakdown engine's own lanes (Kick, Snare, Clap, Hats, Toms, Crash, Riser) stay as they are for now.
+- **Library:** patterns are saved with the set, and a copy of each file goes into **Music / WOLLER / Breakdown Builder / Patterns**. Right-click a lane → **Pattern library** or **Patterns in this set** to use one again.
+
 ## Vocal lane
 
 Last of the drop lanes (C3: your vocal plays at its own pitch). It marks where vocals and vocal shots go - often the "blank" spots in intros and breakdowns are vocals. **Vocal Style** (shown when it's IN): **Section** (a long note per vocal section, for a vocal loop or phrase), **Shots** (a shot on beats 1 and 3 of each vocal bar) or **Fill** (shots in the pauses and the space before the drop).
@@ -197,6 +211,7 @@ Plugin tests: add `-DBB_BUILD_TESTS=ON`, then run `BbTest out full_track.wav [8b
 
 ## Versions
 
+- **v1.7.1:** Your own patterns: drag a MIDI file onto a lane and it plays wherever that lane plays (fills kept, partly played bars respected), in this box, all drops, all breakdowns or both. Pattern Humanise (Off / Velocity / Velocity + Timing, smart default). USR marker, pattern library.
 - **v1.7.0:** Learned breakdowns replicate the track: kicks beat by beat in every breakdown-type box (intros too), snare rolls and builds, hats, open hats and pauses (Replicate Track switch); round-trip check of the kicks. Vocal lane (Section / Shots / Fill), placed automatically on learned tracks. Box settings go to four columns when there are many. 31 tracks.
 - **v1.6.1:** Learned breakdowns write your kick returns (full kicks on 4/4 bars, Kick Thin on thin bars, and single kicks on their own beats, like Bounce Back's downbeat every other bar) - before, follow mode left them out. The learned fake drop lines up with your kick returns, keeps their kicks and puts the drop-out where your kicks stop (or none).
 - **v1.6.0:** Learning the parts (clap, hats, open hat, screech tension and fake drop, acid, outro type) sets every box up automatically. Acid lane (Loop / Phrase / Line, Climb, Ends Into screech stabs, Call & Response). Screech Stab Scatter. Outro styles, also on learned tracks (they're made now, not left empty). DRAG FULL SONG and Full song lane drags. 30 tracks.

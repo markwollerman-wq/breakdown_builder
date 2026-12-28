@@ -62,4 +62,13 @@ Role breakKickRole (const Song&, int boxIndex);
 std::vector<std::pair<int, int>> rollingSteps (int pattern);   // (16th step, velocity)
 void setLaneStandard (Song&, int boxIndex, int lane, bool on);
 void setLaneStandardEverywhere (Song&, int lane, bool on);   // every drop-type box
+// your own patterns: the engine decides where the lane plays, your pattern is what it plays there (fills stay)
+Song::UserPattern makeUserPattern (const std::string& name, std::vector<Note> notes, double clipBeats);   // notes in beats; clipBeats = the clip's length (0 = unknown)
+int patternHumaniseDefault (const std::vector<Note>&);       // 1 velocity (all notes alike, on the grid), 0 off (already humanised)
+int addUserPattern (Song&, const Song::UserPattern&);       // returns its index (the same pattern loaded again is reused)
+// scope: 0 this box, 1 all drops, 2 all breakdowns, 3 drops and breakdowns; patIndex -1 = back to generated. Returns boxes changed
+int setUserPattern (Song&, int boxIndex, int lane, int patIndex, int scope);
+int userPatternFor (const Song&, int boxIndex, int lane);   // -1 = generated
+std::vector<Note> applyUserPatternTo (std::vector<Note>, const Song&, int boxIndex, int lane, int pat);   // for tests: one lane's notes swapped for a pattern (no fills)
+bool userPatternAllowed (const Song&, int boxIndex, int lane);   // drop lanes in drop boxes; IN lanes in breakdowns (not the engine's own)
 } // namespace bb

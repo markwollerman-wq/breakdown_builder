@@ -8,9 +8,13 @@ namespace bb
 namespace
 {
 // ================================================================ helpers
+// a fill the engine played on a lane (phrase-end snare run, tom fill, drop-out): your own pattern leaves it alone
+struct FillMark { int lane; double from, to; };
+
 struct Out
 {
     std::vector<Note> v;
+    std::vector<FillMark> fills;
     void add (int lane, double beat, int vel, double len = 0.25, int note = kBaseNote)
     {
         if (beat < -1e-9) return;
@@ -1031,9 +1035,15 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
         const double a = bar * 4.0 + (fillAmt >= 0.8 ? 2.0 : 3.0);
         const int kind = fr.range (0, 2);
         if (kind == 0 && snareL >= 0)
+        {
             for (double p = a; p < bar * 4.0 + 4.0 - 1e-6; p += 0.25) o.add (snareL, p, lerpi (80, 124, (p - a) / (bar * 4.0 + 4.0 - a)), 0.25, song.dropLanes[(size_t) snareL].note);
+            o.fills.push_back ({ snareL, a, bar * 4.0 + 4.0 });
+        }
         else if (kind == 1 && tomsL >= 0)
+        {
             for (int i = 0; i < 4; ++i) o.add (tomsL, bar * 4.0 + 3.0 + i * 0.25, 110, 0.25, song.dropLanes[(size_t) tomsL].note + 5 - i * 3);
+            o.fills.push_back ({ tomsL, bar * 4.0 + 3.0, bar * 4.0 + 4.0 });
+        }
         else
         {
             // drop-out: hats and percussion stop for the last beat, a clap answers on the last 16th
@@ -1043,7 +1053,13 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
                 const Role r = song.dropLanes[(size_t) n.lane].role;
                 return ! isStd (n.lane) && n.beat >= s0 && n.beat < s1 && (r == Role::ClosedHat || r == Role::OpenHat || r == Role::Ride || r == Role::Shaker || r == Role::Tambourine);
             });
-            if (clapL >= 0) o.add (clapL, s1 - 0.25, 110, 0.25, song.dropLanes[(size_t) clapL].note);
+            if (clapL >= 0) { o.add (clapL, s1 - 0.25, 110, 0.25, song.dropLanes[(size_t) clapL].note); o.fills.push_back ({ clapL, s1 - 0.25, s1 }); }
+            for (size_t li = 0; li < song.dropLanes.size(); ++li)
+            {
+                const Role r = song.dropLanes[li].role;
+                if (! isStd ((int) li) && (r == Role::ClosedHat || r == Role::OpenHat || r == Role::Ride || r == Role::Shaker || r == Role::Tambourine))
+                    o.fills.push_back ({ (int) li, s0, s1 });
+            }
         }
     }
     // ---- swing and humanise
@@ -1674,7 +1690,7 @@ static void genOutro (Out& o, const Song& song, const Box& b, const Ctx& c)
     }
 }
 
-static std::vector<Note> generateRaw (const Song& song, int index, const GenOptions& opt)
+static std::vector<Note> generateRaw (const Song& song, int index, const GenOptions& opt, std::vector<FillMark>* fillsOut = nullptr)
 {
     Out o;
     const Box& b = song.boxes[(size_t) index];
@@ -1739,6 +1755,7 @@ static std::vector<Note> generateRaw (const Song& song, int index, const GenOpti
     if (isBreak (b.type)) replicateLearned (o, song, b);
     if (isBreak (b.type)) genBreakExtras (o, song, index);
     std::sort (o.v.begin(), o.v.end(), [] (const Note& x, const Note& y) { return x.beat < y.beat || (! (y.beat < x.beat) && x.lane < y.lane); });
+    if (fillsOut != nullptr) *fillsOut = o.fills;
     return o.v;
 }
 
@@ -1876,12 +1893,195 @@ static void snapLanesToKey (std::vector<Note>& v, const Song& song, const Box& b
     }
 }
 
+// ---------------------------------------------------------------- your own patterns
+// The engine still decides where the lane plays; your pattern is what it plays there. Bars the lane plays
+// (counting its notes outside fills) get your pattern; a bar it comes into in its second half, or leaves
+// before its last beat, gets your pattern only for that part. Fills stay as the engine played them.
+static bool userPatternLaneOk (const Song& song, const Box& b, int lane)
+{
+    if (b.type == BoxType::Empty || b.type == BoxType::MixCheck) return false;
+    if (isDropType (b.type)) return lane >= 0 && lane < (int) song.dropLanes.size();
+    return lane >= kNumBreakLanes && isExtraBreakLane (song, lane);
+}
+
+static void applyUserPattern (std::vector<Note>& v, const Song& song, const Box& b, int lane, int patIndex, const std::vector<FillMark>& allFills)
+{
+    if (patIndex < 0 || patIndex >= (int) song.patterns.size() || ! userPatternLaneOk (song, b, lane)) return;
+    const auto& pat = song.patterns[(size_t) patIndex];
+    if (pat.notes.empty() || b.len <= 0) return;
+    const bool drop = isDropType (b.type);
+    const auto& dl = song.dropLanes[(size_t) (drop ? lane : lane - kNumBreakLanes)];
+    std::vector<FillMark> fills;
+    for (auto& f : allFills) if (f.lane == lane) fills.push_back (f);
+    auto inFill = [&] (double beat) { for (auto& f : fills) if (beat >= f.from - 1e-6 && beat < f.to - 1e-6) return true; return false; };
+    // where the lane plays, bar by bar
+    const int n = b.len;
+    std::vector<int> cnt ((size_t) n, 0);
+    std::vector<double> first ((size_t) n, 99.0), last ((size_t) n, -1.0);
+    for (auto& x : v)
+    {
+        if (x.lane != lane || inFill (x.beat)) continue;
+        const int b0 = std::clamp ((int) std::floor (x.beat / 4.0 + 1e-6), 0, n - 1);
+        const int b1 = std::clamp ((int) std::floor ((x.beat + x.len - 1e-3) / 4.0), b0, n - 1);
+        for (int k = b0; k <= b1; ++k)
+        {
+            const double s = std::max (x.beat - k * 4.0, 0.0);
+            ++cnt[(size_t) k];
+            first[(size_t) k] = std::min (first[(size_t) k], s);
+            last[(size_t) k] = std::max (last[(size_t) k], k == b1 && b1 == b0 ? s : 3.99);
+        }
+    }
+    std::vector<double> from ((size_t) n, 0.0), to ((size_t) n, 0.0);
+    for (int k = 0; k < n; ++k)
+    {
+        if (cnt[(size_t) k] == 0) continue;
+        const bool prevOn = k > 0 && cnt[(size_t) k - 1] > 0, nextOn = k + 1 < n && cnt[(size_t) k + 1] > 0;
+        from[(size_t) k] = ! prevOn && first[(size_t) k] >= 2.0 - 1e-6 ? std::floor (first[(size_t) k] + 1e-6) : 0.0;
+        to[(size_t) k] = ! nextOn && last[(size_t) k] < 3.0 - 1e-6 ? std::floor (last[(size_t) k] + 1e-6) + 1.0 : 4.0;
+    }
+    // the end of each run of playing bars (a long note doesn't ring past it)
+    std::vector<double> runEnd ((size_t) n, 0.0);
+    for (int k = n - 1; k >= 0; --k)
+        runEnd[(size_t) k] = cnt[(size_t) k] == 0 ? 0.0 : (to[(size_t) k] < 4.0 || k + 1 >= n || cnt[(size_t) k + 1] == 0 || from[(size_t) k + 1] > 0.0) ? k * 4.0 + to[(size_t) k] : runEnd[(size_t) k + 1];
+    // the engine's notes go (fills stay), yours come in
+    v.erase (std::remove_if (v.begin(), v.end(), [&] (const Note& x) { return x.lane == lane && ! inFill (x.beat); }), v.end());
+    const bool keyed = dl.followsKey && dl.role != Role::Vocal;
+    const int drumNote = drop ? dl.note : (dl.role == Role::Vocal ? kBaseNote + (kBaseNote - dl.note) : kBaseNote);
+    const int root = drop ? dl.note : kBaseNote;
+    const double hum = pat.humanise > 0 ? std::clamp (b.get ("humanize") / 100.0, 0.0, 1.0) : 0.0;
+    const int pbars = std::max (1, pat.bars);
+    for (int k = 0; k < n; ++k)
+    {
+        if (cnt[(size_t) k] == 0) continue;
+        const int pb = k % pbars;
+        for (auto& p : pat.notes)
+        {
+            const double off = p.beat - pb * 4.0;
+            if (off < -1e-6 || off >= 4.0 - 1e-6) continue;
+            if (off < from[(size_t) k] - 1e-6 || off >= to[(size_t) k] - 1e-6) continue;
+            const double at = k * 4.0 + off;
+            if (inFill (at)) continue;
+            Note x;
+            x.lane = lane;
+            x.beat = at;
+            x.len = std::max (1.0 / 64.0, std::min (p.len, runEnd[(size_t) k] - at));
+            x.vel = p.vel;
+            x.note = std::clamp (keyed ? root + (p.note - pat.baseNote) : drumNote, 0, 127);
+            if (hum > 0)
+            {
+                // the groove on top: accents on the beat, softer off-beats and 16ths, a little life
+                Rng hr (mix32 (b.seed ^ ((uint32_t) dl.uid * 2654435761u), (uint32_t) std::lround (at * 96.0) + 7u));
+                const double fr = off - std::floor (off + 1e-6);
+                double d = std::abs (fr) < 0.02 ? (off < 0.02 ? hum * 8.0 : 0.0) : std::abs (fr - 0.5) < 0.02 ? -hum * 30.0 : -hum * 50.0;
+                d += (hr.uni() - 0.5) * 2.0 * hum * 14.0;
+                x.vel = std::clamp ((int) std::lround (x.vel + d), 1, 127);
+                if (pat.humanise == 2 && x.beat > 0.01) x.beat += (hr.uni() - 0.5) * 2.0 * hum * 0.012;
+            }
+            v.push_back (x);
+        }
+    }
+}
+
+std::vector<Note> applyUserPatternTo (std::vector<Note> v, const Song& song, int boxIndex, int lane, int pat)
+{
+    if (boxIndex >= 0 && boxIndex < (int) song.boxes.size()) applyUserPattern (v, song, song.boxes[(size_t) boxIndex], lane, pat, {});
+    return v;
+}
+
+int userPatternFor (const Song& song, int boxIndex, int lane)
+{
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return -1;
+    const Box& b = song.boxes[(size_t) boxIndex];
+    auto it = b.userPat.find (laneKey (song, b, lane));
+    return it == b.userPat.end() || it->second >= (int) song.patterns.size() ? -1 : it->second;
+}
+
+bool userPatternAllowed (const Song& song, int boxIndex, int lane)
+{
+    return boxIndex >= 0 && boxIndex < (int) song.boxes.size() && userPatternLaneOk (song, song.boxes[(size_t) boxIndex], lane);
+}
+
+int setUserPattern (Song& song, int boxIndex, int lane, int patIndex, int scope)
+{
+    if (boxIndex < 0 || boxIndex >= (int) song.boxes.size()) return 0;
+    const Box& sel = song.boxes[(size_t) boxIndex];
+    // the drop lane this row stands for (the same lane in drops and breakdowns)
+    const int d = isDropType (sel.type) ? lane : lane - kNumBreakLanes;
+    if (d < 0 || d >= (int) song.dropLanes.size()) return 0;
+    int changed = 0;
+    for (int i = 0; i < (int) song.boxes.size(); ++i)
+    {
+        Box& b = song.boxes[(size_t) i];
+        const bool dropBox = isDropType (b.type);
+        const bool wanted = scope == 0 ? i == boxIndex : scope == 1 ? dropBox : scope == 2 ? isBreak (b.type) : (dropBox || isBreak (b.type));
+        if (! wanted) continue;
+        const int l = dropBox ? d : kNumBreakLanes + d;
+        if (! userPatternLaneOk (song, b, l)) continue;
+        const int key = laneKey (song, b, l);
+        if (patIndex < 0) { if (b.userPat.erase (key)) ++changed; }
+        else { b.userPat[key] = patIndex; ++changed; }
+    }
+    return changed;
+}
+
+int addUserPattern (Song& song, const Song::UserPattern& p)
+{
+    for (size_t i = 0; i < song.patterns.size(); ++i)
+    {
+        const auto& q = song.patterns[i];
+        if (q.name != p.name || q.bars != p.bars || q.notes.size() != p.notes.size()) continue;
+        bool same = true;
+        for (size_t k = 0; k < q.notes.size() && same; ++k)
+            same = std::abs (q.notes[k].beat - p.notes[k].beat) < 1e-4 && q.notes[k].note == p.notes[k].note && q.notes[k].vel == p.notes[k].vel;
+        if (same) { song.patterns[i].humanise = p.humanise; return (int) i; }
+    }
+    song.patterns.push_back (p);
+    return (int) song.patterns.size() - 1;
+}
+
+Song::UserPattern makeUserPattern (const std::string& name, std::vector<Note> notes, double clipBeats)
+{
+    Song::UserPattern p;
+    p.name = name;
+    std::sort (notes.begin(), notes.end(), [] (const Note& a, const Note& b) { return a.beat < b.beat || (! (b.beat < a.beat) && a.note < b.note); });
+    if (! notes.empty())
+    {
+        // start from the first bar with a note (a clip dragged from later in the song)
+        const double shift = std::floor (notes.front().beat / 4.0 + 1e-6) * 4.0;
+        for (auto& n : notes) n.beat -= shift;
+        if (clipBeats > 0) clipBeats -= shift;
+    }
+    double len = 0;
+    int low = 127;
+    for (auto& n : notes) { len = std::max (len, n.beat + 0.001); low = std::min (low, n.note); }
+    if (clipBeats > 0 && clipBeats <= 32.0 + 1e-3) len = std::max (len, clipBeats - 1e-3);
+    p.bars = len <= 4.0 ? 1 : len <= 8.0 ? 2 : len <= 16.0 ? 4 : 8;
+    for (auto& n : notes) if (n.beat < p.bars * 4.0 - 1e-6) p.notes.push_back (n);
+    p.baseNote = p.notes.empty() ? 60 : (low / 12) * 12;   // written in C: the C at or below the lowest note is the root
+    p.humanise = patternHumaniseDefault (p.notes);
+    return p;
+}
+
+// every note at the same velocity, all on the 16th grid: not humanised yet (Velocity); otherwise as written (Off)
+int patternHumaniseDefault (const std::vector<Note>& notes)
+{
+    if (notes.empty()) return 0;
+    for (auto& n : notes)
+    {
+        if (n.vel != notes.front().vel) return 0;
+        const double st = n.beat * 4.0;
+        if (std::abs (st - std::round (st)) > 0.02) return 0;
+    }
+    return 1;
+}
+
 // raw notes + the lane panel's pattern settings + locks and mutes (level and pitch come on top, in generateBox)
 static std::vector<Note> generateCore (const Song& song, int index, const GenOptions& opt)
 {
     if (index < 0 || index >= (int) song.boxes.size()) return {};
     const Box& b = song.boxes[(size_t) index];
-    std::vector<Note> v = generateRaw (song, index, opt);
+    std::vector<FillMark> fills;
+    std::vector<Note> v = generateRaw (song, index, opt, &fills);
     const bool dropLike = isDropType (b.type) && b.type != BoxType::MixCheck;
     for (auto& kv : b.laneSets)
     {
@@ -1901,9 +2101,12 @@ static std::vector<Note> generateCore (const Song& song, int index, const GenOpt
             if (dropLike && ls.energy >= 0) { b2.set ("energyAuto", 1); b2.set ("energy", ls.energy); }
             if (dropLike && (ls.entry > 0 || ls.energy >= 85)) b2.include.insert (key);   // high lane energy: in from bar 1, whatever the build-up
             if (ls.variation >= 0 && hasParam (b.type, "variation")) b2.set ("variation", ls.variation);
-            const auto alt = generateRaw (s2, index, opt);
+            std::vector<FillMark> altFills;
+            const auto alt = generateRaw (s2, index, opt, &altFills);
             v.erase (std::remove_if (v.begin(), v.end(), [&] (const Note& n) { return n.lane == lane; }), v.end());
             for (auto& n : alt) if (n.lane == lane) v.push_back (n);
+            fills.erase (std::remove_if (fills.begin(), fills.end(), [&] (const FillMark& f) { return f.lane == lane; }), fills.end());
+            for (auto& f : altFills) if (f.lane == lane) fills.push_back (f);
         }
         if ((dropLike || (isBreak (b.type) && lane >= kNumBreakLanes)) && ls.entry > 1)
         {
@@ -1919,6 +2122,7 @@ static std::vector<Note> generateCore (const Song& song, int index, const GenOpt
     }
     if (isDropType (b.type)) clearOffbeat (v, song, b);
     snapLanesToKey (v, song, b);
+    for (auto& kv : b.userPat) applyUserPattern (v, song, b, laneOfKey (song, b, kv.first), kv.second, fills);
     const int nLanes = isDropType (b.type) ? (int) song.dropLanes.size() : numBreakRows (song);
     for (int lane = 0; lane < nLanes; ++lane)
     {

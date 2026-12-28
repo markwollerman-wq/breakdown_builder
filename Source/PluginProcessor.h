@@ -75,6 +75,10 @@ public:
 
     // ---- lane samples (key "brk:<lane>" or "drp:<uid>")
     bool loadLaneSample (const juce::String& key, const juce::File&, juce::String& error);
+    // your own patterns: reads a MIDI file (a copy goes into the pattern library); returns the pattern's index, -1 on error
+    int loadPattern (const juce::File&, juce::String& error);
+    static bool readPatternFile (const juce::File&, bb::Song::UserPattern&, juce::String& error);
+    static juce::File patternFolder();
     void clearLaneSample (const juce::String& key);
     juce::String laneSampleName (const juce::String& key) const;
     static juce::String breakKey (int lane) { return "brk:" + juce::String (lane); }

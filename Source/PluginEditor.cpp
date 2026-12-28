@@ -480,19 +480,19 @@ void LaneGrid::rebuild()
                 {
                     const auto& l = proc.song.dropLanes[(size_t) i];
                     if (! l.enabled) continue;
-                    rows.push_back ({ i, juce::String (l.name), BbProcessor::dropKey (l.uid), BbProcessor::laneKeyDrop (l.uid), {}, {}, {}, {}, {}, {} });
+                    rows.push_back ({ i, juce::String (l.name), BbProcessor::dropKey (l.uid), BbProcessor::laneKeyDrop (l.uid), {}, {}, {}, {}, {}, {}, {} });
                 }
             }
             else
                 for (int i : bb::breakRowOrder (proc.song))
                 {
                     if (i < bb::kNumBreakLanes)
-                        rows.push_back ({ i, juce::String (bb::breakLaneName (i)), BbProcessor::breakKey (i), BbProcessor::laneKeyBreak (i), {}, {}, {}, {}, {}, {} });
+                        rows.push_back ({ i, juce::String (bb::breakLaneName (i)), BbProcessor::breakKey (i), BbProcessor::laneKeyBreak (i), {}, {}, {}, {}, {}, {}, {} });
                     else
                     {
                         // a drop lane: empty in this breakdown unless ticked IN; same sound and sample as in the drops
                         const auto& l = proc.song.dropLanes[(size_t) (i - bb::kNumBreakLanes)];
-                        rows.push_back ({ i, juce::String (l.name), BbProcessor::dropKey (l.uid), BbProcessor::laneKeyDrop (l.uid), {}, {}, {}, {}, {}, {} });
+                        rows.push_back ({ i, juce::String (l.name), BbProcessor::dropKey (l.uid), BbProcessor::laneKeyDrop (l.uid), {}, {}, {}, {}, {}, {}, {} });
                     }
                 }
         }
@@ -558,6 +558,19 @@ void LaneGrid::rebuild()
             };
             addAndMakeVisible (*r.inBtn);
         }
+        if (bb::userPatternAllowed (proc.song, boxIndex, lane))
+        {
+            r.usrBtn = std::make_unique<juce::TextButton> ("USR");
+            const auto nm = r.name;
+            r.usrBtn->onClick = [this, lane, nm]
+            {
+                const int idx = proc.selectedIndex();
+                bb::setUserPattern (proc.song, idx, lane, -1, 0);
+                ed.setStatus (nm + " is generated again in this box (right-click the name for every drop or breakdown)");
+                ed.edited();
+            };
+            addChildComponent (*r.usrBtn);
+        }
         r.drag = std::make_unique<DragOut> ("", [this, lane] { return proc.laneMidiForDrag (lane); });
         r.drag->setTooltip (proc.dragMode == 2 ? "Drag this lane across the full song (drops and breakdowns), drop it at bar 1" : dropBox ? (proc.dragMode == 1 ? "Drag this lane of this section into Ableton at the box's first bar" : "Drag this lane into Ableton: one clip for the whole song (drops only), drop it at bar 1")
                                     : "Drag this lane of this breakdown into Ableton at the box's first bar, onto the same track as that sound's drop clip");
@@ -578,6 +591,20 @@ void LaneGrid::refreshNotes()
         r.solo->setToggleState (proc.getSoloKey() == r.soloKey, juce::dontSendNotification);
         if (r.stdBtn) r.stdBtn->setToggleState (bb::isLaneStandard (proc.song, boxIndex, r.lane), juce::dontSendNotification);
         if (r.inBtn) r.inBtn->setToggleState (bb::isLaneIncluded (proc.song, boxIndex, r.lane), juce::dontSendNotification);
+        if (r.usrBtn)
+        {
+            const int up = bb::userPatternFor (proc.song, boxIndex, r.lane);
+            r.usrBtn->setVisible (up >= 0);
+            r.usrBtn->setToggleState (up >= 0, juce::dontSendNotification);
+            if (up >= 0)
+            {
+                static const char* hum[3] = { "Humanise off", "Humanise: velocity", "Humanise: velocity + timing" };
+                const auto& p = proc.song.patterns[(size_t) up];
+                r.usrBtn->setTooltip ("Your pattern \"" + juce::String (p.name) + "\" (" + juce::String (p.bars) + (p.bars == 1 ? " bar, " : " bars, ") + hum[juce::jlimit (0, 2, p.humanise)]
+                                      + ") plays wherever this lane plays; fills stay. Click to go back to generated in this box");
+            }
+            if (r.stdBtn) r.stdBtn->setVisible (up < 0);
+        }
         bool has = false;
         for (auto& n : notes) if (n.lane == r.lane) { has = true; break; }
         r.drag->active = dropBox ? true : has;
@@ -610,6 +637,7 @@ void LaneGrid::resized()
         rows[(size_t) i].lock->setBounds (x, y, bh, bh); x += bh + 3;
         rows[(size_t) i].solo->setBounds (x, y, bh, bh); x += bh + 3;
         if (rows[(size_t) i].stdBtn) rows[(size_t) i].stdBtn->setBounds (x, y, bh + 12, bh);
+        if (rows[(size_t) i].usrBtn) rows[(size_t) i].usrBtn->setBounds (x, y, bh + 12, bh);
         x += bh + 16;
         rows[(size_t) i].drag->setBounds (x, y, bh + 20, bh);
     }
@@ -725,10 +753,76 @@ void LaneGrid::laneMenu (int i)
         m.addItem (7, "Include (IN) in every breakdown");
         m.addItem (8, "Out of every breakdown");
     }
+    // your own patterns
+    const int idx = proc.selectedIndex();
+    juce::StringArray libFiles;
+    if (bb::userPatternAllowed (proc.song, idx, lane))
+    {
+        m.addSectionHeader (name + " - your pattern");
+        m.addItem (20, "Load pattern (MIDI file)...");
+        juce::PopupMenu inSet, lib;
+        for (int p = 0; p < (int) proc.song.patterns.size(); ++p) inSet.addItem (2000 + p, juce::String (proc.song.patterns[(size_t) p].name) + "  (" + juce::String (proc.song.patterns[(size_t) p].bars) + (proc.song.patterns[(size_t) p].bars == 1 ? " bar)" : " bars)"));
+        for (auto& f : BbProcessor::patternFolder().findChildFiles (juce::File::findFiles, false, "*.mid;*.midi"))
+            libFiles.add (f.getFullPathName());
+        libFiles.sort (true);
+        for (int f = 0; f < libFiles.size(); ++f) lib.addItem (3000 + f, juce::File (libFiles[f]).getFileNameWithoutExtension());
+        if (inSet.getNumItems() > 0) m.addSubMenu ("Patterns in this set", inSet);
+        if (lib.getNumItems() > 0) m.addSubMenu ("Pattern library", lib);
+        const int up = bb::userPatternFor (proc.song, idx, lane);
+        if (up >= 0)
+        {
+            const int h = proc.song.patterns[(size_t) up].humanise;
+            juce::PopupMenu hm;
+            hm.addItem (30, "Off (exactly as written)", true, h == 0);
+            hm.addItem (31, "Velocity (accents, softer off-beats)", true, h == 1);
+            hm.addItem (32, "Velocity + Timing", true, h == 2);
+            m.addSubMenu ("Humanise \"" + juce::String (proc.song.patterns[(size_t) up].name) + "\" (follows the Humanise knob)", hm);
+        }
+        juce::PopupMenu back;
+        back.addItem (40, "This box", up >= 0);
+        back.addItem (41, "Every drop");
+        if (bb::isExtraBreakLane (proc.song, drop ? bb::kNumBreakLanes + lane : lane))
+        {
+            back.addItem (42, "Every breakdown");
+            back.addItem (43, "Drops and breakdowns");
+        }
+        m.addSubMenu ("Back to generated", back);
+    }
     juce::Component::SafePointer<LaneGrid> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [safe, key, name, lane] (int r)
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [safe, key, name, lane, libFiles] (int r)
     {
         if (safe == nullptr) return;
+        auto& song = safe->proc.song;
+        const int bi = safe->proc.selectedIndex();
+        if (r >= 2000 && r < 3000) { safe->usePattern (lane, name, r - 2000); return; }
+        if (r >= 3000 && r - 3000 < libFiles.size()) { safe->loadPatternFile (lane, name, juce::File (libFiles[r - 3000])); return; }
+        if (r >= 30 && r <= 32)
+        {
+            const int up = bb::userPatternFor (song, bi, lane);
+            if (up < 0) return;
+            song.patterns[(size_t) up].humanise = r - 30;
+            static const char* hum[3] = { "off: exactly as written", "velocity", "velocity + timing" };
+            safe->ed.setStatus ("\"" + juce::String (song.patterns[(size_t) up].name) + "\" humanise " + hum[r - 30] + " (everywhere it plays)");
+            safe->ed.edited();
+            return;
+        }
+        if (r >= 40 && r <= 43)
+        {
+            const int n = bb::setUserPattern (song, bi, lane, -1, r - 40);
+            static const char* where[4] = { "this box", "every drop", "every breakdown", "every drop and breakdown" };
+            safe->ed.setStatus (name + " is generated again in " + where[r - 40] + (n == 0 ? " (it had no pattern there)" : ""));
+            safe->ed.edited();
+            return;
+        }
+        if (r == 20)
+        {
+            safe->chooser = std::make_unique<juce::FileChooser> ("Pattern for " + name, BbProcessor::patternFolder().isDirectory() ? BbProcessor::patternFolder() : juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.mid;*.midi");
+            safe->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe, lane, name] (const juce::FileChooser& fc)
+            {
+                if (safe != nullptr && fc.getResult().existsAsFile()) safe->loadPatternFile (lane, name, fc.getResult());
+            });
+            return;
+        }
         if (r == 3 || r == 4)
         {
             bb::setLaneStandardEverywhere (safe->proc.song, lane, r == 3);
@@ -762,10 +856,51 @@ void LaneGrid::laneMenu (int i)
     });
 }
 
+static bool isMidiFile (const juce::String& f) { return f.endsWithIgnoreCase (".mid") || f.endsWithIgnoreCase (".midi"); }
+
 bool LaneGrid::isInterestedInFileDrag (const juce::StringArray& files)
 {
-    for (auto& f : files) if (isAudioFile (f)) return ! rows.empty();
+    for (auto& f : files) if (isAudioFile (f) || isMidiFile (f)) return ! rows.empty();
     return false;
+}
+
+void LaneGrid::loadPatternFile (int lane, const juce::String& name, const juce::File& file)
+{
+    juce::String err;
+    const int p = proc.loadPattern (file, err);
+    if (p < 0) { ed.setStatus (err, true); return; }
+    usePattern (lane, name, p);
+}
+
+void LaneGrid::usePattern (int lane, const juce::String& name, int pat)
+{
+    const int idx = proc.selectedIndex();
+    if (pat < 0 || pat >= (int) proc.song.patterns.size() || ! bb::userPatternAllowed (proc.song, idx, lane)) return;
+    const bool drop = bb::isDropType (proc.song.boxes[(size_t) idx].type);
+    const bool breaksToo = bb::isExtraBreakLane (proc.song, drop ? bb::kNumBreakLanes + lane : lane);
+    juce::PopupMenu m;
+    const auto& p = proc.song.patterns[(size_t) pat];
+    m.addSectionHeader ("\"" + juce::String (p.name) + "\" on " + name + ": where?");
+    m.addItem (1, "This box");
+    m.addItem (2, "All drops");
+    if (breaksToo)
+    {
+        m.addItem (3, "All breakdowns");
+        m.addItem (4, "Drops and breakdowns");
+    }
+    juce::Component::SafePointer<LaneGrid> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [safe, lane, name, pat, idx] (int r)
+    {
+        if (safe == nullptr || r < 1 || r > 4) return;
+        auto& song = safe->proc.song;
+        const int n = bb::setUserPattern (song, idx, lane, pat, r - 1);
+        const auto& up = song.patterns[(size_t) pat];
+        static const char* where[4] = { "this box", "every drop", "every breakdown", "every drop and breakdown" };
+        static const char* hum[3] = { "humanise off (your velocities are already varied)", "humanise: velocity (your notes were all at one velocity)", "humanise: velocity + timing" };
+        safe->ed.setStatus (name + " plays \"" + juce::String (up.name) + "\" (" + juce::String (up.bars) + (up.bars == 1 ? " bar" : " bars") + ") wherever it plays in " + where[r - 1]
+                            + (n > 1 ? " (" + juce::String (n) + " boxes)" : "") + ", " + hum[juce::jlimit (0, 2, up.humanise)] + ". Right-click the name to change it");
+        safe->ed.edited();
+    });
 }
 
 void LaneGrid::filesDropped (const juce::StringArray& files, int, int y)
@@ -773,6 +908,18 @@ void LaneGrid::filesDropped (const juce::StringArray& files, int, int y)
     hoverRow = -1;
     const int i = rowAt (y);
     if (i < 0) return;
+    for (auto& f : files)
+        if (isMidiFile (f))
+        {
+            const int lane = rows[(size_t) i].lane;
+            if (! bb::userPatternAllowed (proc.song, proc.selectedIndex(), lane))
+            {
+                ed.setStatus ("Your own patterns go on drop lanes, and on the IN lanes in breakdowns. The breakdown engine's own lanes (Kick, Snare, Clap, Hats...) stay as they are for now", true);
+                return;
+            }
+            loadPatternFile (lane, rows[(size_t) i].name, juce::File (f));
+            return;
+        }
     for (auto& f : files)
         if (isAudioFile (f))
         {

@@ -84,12 +84,14 @@ private:
         int lane;            // breakdown lane, or drop lane index
         juce::String name, key;
         int soloKey;
-        std::unique_ptr<juce::TextButton> mute, lock, solo, stdBtn, inBtn;
+        std::unique_ptr<juce::TextButton> mute, lock, solo, stdBtn, inBtn, usrBtn;
         std::unique_ptr<DragOut> drag;
     };
     int rowAt (int y) const;
     juce::Rectangle<int> rowBounds (int i) const;
     void laneMenu (int i);
+    void usePattern (int lane, const juce::String& name, int pat);   // asks where it applies
+    void loadPatternFile (int lane, const juce::String& name, const juce::File&);
     BbEditor& ed;
     BbProcessor& proc;
     std::vector<Row> rows;
