@@ -94,6 +94,27 @@ An **8-bar MIX CHECK** box sits after the outro (on a learned track it's past th
 - Style, the closed hat switch (16ths or off-beat 8ths), swing and humanise are on the box. Stretch it to change its length.
 - Delete it like any box; right-click the timeline → **Add the 8-bar mix check at the end** to bring it back (or the MIX CHECK part in scratch mode).
 
+## Learning the parts
+
+When the plugin learns a track it sets every box up to match it - automatically; change anything and the box follows your change:
+
+- **Clap / Snare:** muted in drops where the track has no clap on 2 and 4.
+- **Open Hat:** IN on every off-beat where it rings on the "&"; out where it doesn't.
+- **Closed Hat:** 16ths, off-beat 8ths or 1/8 to match the track.
+- **Screech:** tension in the small minis where the track has a screech; the fake drop (Screech Riser) lined up with the track's drop-out bar.
+- **Acid:** the Acid lane IN where the acid plays (from the bar it starts to the bar it ends). The detector compares each bar with the track's own drops (filled 16ths, changing notes, a sawtooth harmonic ladder); because it loses the acid while it climbs out, an acid that ends near a breakdown carries 4 bars into it and hands over to screech stabs. Tested on Bounce Back (acid 89-152 found as 88-152) and Restricted (no acid, none found); check it on your tracks.
+- **Outro:** its type (Low-cut fade, Strip-down, Kick out with hats riding, Hard stop), where the kick stops and where the low end fades. A fading tail of the last drop moves into the outro.
+
+## Acid lane
+
+After Screech Riser, follows the key (a Line plays around the root in octave 2). Off until you tick IN (or the learner does). Settings on the box when it's IN:
+
+- **Acid Style:** **Loop** (one long C3 note over the section: put your acid loop in Simpler, it plays at its own pitch), **Phrase** (a C3 note every 4 bars, for one-shots) or **Line** (a 303-style line in 16ths, in key, with accents and slides).
+- **Acid Climb:** the last 3 bars of an acid section step up (Loop/Phrase: +3, +7, +12 semitones; Line: the line moves up).
+- **Acid Ends Into:** Nothing, or **Screech Stabs** - the Screech Stab lane scatters after the acid (sparse and high, denser and climbing, the last bar empty before the drop).
+- **Call & Response:** Off / 4+4 / 8+4 / 8+8 - acid, a gap bar, then the screech answers on the Screech Stab lane (with the acid's own notes in Line style).
+- **Screech Stab Style** (breakdowns, when Screech Stab is IN): Shape (follows the breakdown's accents) or **Scatter**.
+
 ## Every lane in breakdowns
 
 A breakdown box lists every track, in the same order as the drops. The breakdown engine's own lanes (Kick, Kick Thin, Snare, Clap, Toms, Closed Hat, Open Hat, Crash, Riser, Reverse Crash, Downlifter) work as before. Every other lane (Hardcore Stabs, Screech Stab, Ride, Rim, Shaker, Conga, Cowbell, Bass...) has an **IN** box and stays empty unless it's ticked. A ticked lane follows the breakdown's shape: stabs land on the breakdown's accents (a few per bar, more where it's busier, always the last hit before the drop), grooves play where the breakdown plays and go quiet in its pauses, and Bass sits on the off-beat after each breakdown kick. Pick the lane for Comes In At, Density, Pitch, Level and its own dice. Right-click the name for **Include (IN) in every breakdown** / **Out of every breakdown**.
@@ -101,10 +122,11 @@ A breakdown box lists every track, in the same order as the drops. The breakdown
 ## Into Ableton
 
 - **Drop boxes:** each lane's red arrow drags out **one clip for the whole song, drops only**, with gaps where the breakdowns are. **Drop it at the bar the plugin shows** (song bar 1; normally Ableton bar 1).
+- **FULL SONG** (bottom row): everything in one file - intro, drops, breakdowns, outro and the mix check - every lane on its own track, from bar 1. **Drops drag: Full song** makes each lane's arrow drag that lane across everything.
 - **Drops drag: This section** (bottom right): drop boxes drag just the selected box instead, as a clip covering only its bars, like a breakdown, with the same notes as that part of the whole-song clip. Drop it at the box's first bar (shown in the plugin). DRAG ALL LANES then gives all lanes of just that box, and it works on the mix check too. Handy for re-dicing one drop: drop the new section over the old one.
 - **Breakdown boxes:** each lane drags out just that breakdown, as its own clip covering only the breakdown's bars. Drop it at the breakdown's first bar (shown in the plugin) **onto the same track as that sound's drop clip**: the drop clips leave a gap there, so it fills the gap and nothing is overwritten.
 - **DRAG ALL LANES:** every lane in one multi-track MIDI file. It's the whole song (drops only, from bar 1) on a drop box, or this breakdown (at its bar) on a breakdown box.
-- **Every multi-track file has the same tracks in the same order**, blank where a box has nothing: every enabled drop lane in the lane manager's order (the four kick lanes first, then Kick Thin, Hardcore Stabs, Bass, Mid Bass and Rumble), then the breakdown-only sounds (Riser, Reverse Crash, Downlifter): 29 tracks by default. So the breakdown's kick lands on the kick track of the next drop, its snare on the Snare track, and so on. A breakdown note on a drop lane's track uses that lane's MIDI note. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
+- **Every multi-track file has the same tracks in the same order**, blank where a box has nothing: every enabled drop lane in the lane manager's order (the four kick lanes first, then Kick Thin, Hardcore Stabs, Bass, Mid Bass and Rumble), then the breakdown-only sounds (Riser, Reverse Crash, Downlifter): 30 tracks by default (Acid after Screech Riser). So the breakdown's kick lands on the kick track of the next drop, its snare on the Snare track, and so on. A breakdown note on a drop lane's track uses that lane's MIDI note. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
 - **Empty lanes (bottom right):** Ableton skips tracks with no notes when you drag in a multi-track file, which would shift every lane below. So every empty lane gets a keep-alive and arrives as its own clip:
   - **Silent message** (default): one controller message that does nothing (CC 20). Empty lanes arrive as empty clips, with no sound.
   - **Tiny note:** if lanes still shift with the silent message, choose this. Each empty lane gets one note on the lowest key (C-2) at velocity 1, one tick long.
@@ -164,6 +186,7 @@ Plugin tests: add `-DBB_BUILD_TESTS=ON`, then run `BbTest out full_track.wav [8b
 
 ## Versions
 
+- **v1.6.0:** Learning the parts (clap, hats, open hat, screech tension and fake drop, acid, outro type) sets every box up automatically. Acid lane (Loop / Phrase / Line, Climb, Ends Into screech stabs, Call & Response). Screech Stab Scatter. Outro styles, also on learned tracks (they're made now, not left empty). DRAG FULL SONG and Full song lane drags. 30 tracks.
 - **v1.5.0:** Screech Riser lane (the Restricted fake drop in breakdowns, Fall/Climb tension at the end of drops) and Rumble lane. Fake-drop switches on breakdown boxes. 29 tracks.
 - **v1.4.1:** Song Key with detection; Bass, Mid Bass and Screech Stab follow it. Rate in the lane panel. Grooves start from the standard (Variation 25% by default). Open hat on every off-beat; closed hat, ride and rim stay clear of it.
 - **v1.4.0:** Hardcore Stabs lane. Breakdowns list every lane: the engine's own lanes work as before, every other lane has IN and follows the breakdown's shape (Hardcore Stabs IN by default in minis). Clean MIDI: no overlapping, duplicate or tiny notes on one pitch (they could make clips play wrong in Ableton). 27 tracks.

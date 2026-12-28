@@ -41,12 +41,12 @@ BoxType breakTypeForLength (int bars);   // 1-3 Small mini, 4-6 Mini, 7-12 Fille
 // ---------------------------------------------------------------- sound roles and lanes
 enum class Role { Kick, KickThin, Snare, Clap, Toms, ClosedHat, OpenHat, Ride, GhostSnare, Rim, Shaker, Conga, Cowbell,
                   Tambourine, MetalHit, Crash, Impact, Stab, Riser, RevCrash, Downlifter,
-                  KickSecondary, KickThird, KickRolling, Bass, MidBass, HardcoreStab, ScreechRiser, Rumble, Count };
+                  KickSecondary, KickThird, KickRolling, Bass, MidBass, HardcoreStab, ScreechRiser, Rumble, Acid, Count };
 inline bool isKickRole (Role r) { return r == Role::Kick || r == Role::KickSecondary || r == Role::KickThird || r == Role::KickRolling; }
 inline bool isBassRole (Role r) { return r == Role::Bass || r == Role::MidBass; }
 inline bool isMarkerRole (Role r) { return r == Role::Crash || r == Role::Impact || r == Role::Toms || r == Role::Riser || r == Role::RevCrash || r == Role::Downlifter; }
 // lanes the Dice lanes switch can bring in or leave out (not the backbone: kicks, bass, closed hat, clap; not the markers)
-inline bool isDiceOptional (Role r) { return ! isKickRole (r) && ! isBassRole (r) && ! isMarkerRole (r) && r != Role::ClosedHat && r != Role::Clap && r != Role::KickThin && r != Role::ScreechRiser && r != Role::Rumble; }
+inline bool isDiceOptional (Role r) { return ! isKickRole (r) && ! isBassRole (r) && ! isMarkerRole (r) && r != Role::ClosedHat && r != Role::Clap && r != Role::KickThin && r != Role::ScreechRiser && r != Role::Rumble && r != Role::Acid; }
 const char* roleName (Role);
 const char* roleId (Role);
 Role roleFromId (const std::string&);

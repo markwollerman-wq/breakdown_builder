@@ -35,6 +35,8 @@ void setLaneMuted (Song&, int boxIndex, int lane, bool muted);
 // standard grooves for drop lanes (clap on 2 and 4 and so on): the dice leaves them alone
 bool isLaneStandard (const Song&, int boxIndex, int lane);
 bool isLaneIncluded (const Song&, int boxIndex, int lane);
+// a drop box's notes on this lane go on the Kick Thin track (an outro's kick with the low end gone)
+constexpr int kDropKickThin = 999;
 // breakdowns list every lane: 0..kNumBreakLanes-1 are the breakdown engine's own lanes, kNumBreakLanes + i is drop lane i
 // (only the drop lanes the engine doesn't cover: not the kicks, snare, clap, toms, hats, crash)
 int numBreakRows (const Song&);

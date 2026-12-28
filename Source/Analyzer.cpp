@@ -2,6 +2,7 @@
 #include "Analyzer.h"
 #include <cmath>
 #include <numeric>
+#include <complex>
 
 namespace bb
 {
@@ -342,6 +343,7 @@ Analysis analyseTrack (const std::vector<float>& mono, double sr, double knownBp
             if (A.kickMap[(size_t) b] == 'K') ranges.push_back ({ A.firstBeatSec + b * barSec, A.firstBeatSec + (b + 1) * barSec });
         if (ranges.empty()) ranges.push_back ({ 0.0, (double) mono.size() / sr });
         detectKey (mono, sr, ranges, A.key, A.scale);
+        analyseParts (mono, sr, A);
     }
     return A;
 }
@@ -459,5 +461,352 @@ void songFromAnalysis (Song& song, const Analysis& a)
     addMixCheck (song);   // 8 bars past the end of the track: every drop lane at once, for balancing
     if (a.key >= 0) { song.key = a.key; song.scale = a.scale; song.keyDetected = true; }
     applyKey (song);
+    applyLearnedParts (song, a);
 }
+
+void applyLearnedParts (Song& song, const Analysis& a)
+{
+    if (a.parts.empty()) return;
+    const int nb = (int) a.parts.size();
+    auto uidOf = [&] (Role r) { for (auto& l : song.dropLanes) if (l.role == r && l.enabled) return l.uid; return -1; };
+    const int uClap = uidOf (Role::Clap), uSnare = uidOf (Role::Snare), uOpen = uidOf (Role::OpenHat), uHat = uidOf (Role::ClosedHat);
+    const int uSr = uidOf (Role::ScreechRiser), uAcid = uidOf (Role::Acid);
+    auto median = [] (std::vector<double> v) { if (v.empty()) return 0.0; std::nth_element (v.begin(), v.begin() + (long) v.size() / 2, v.end()); return v[v.size() / 2]; };
+    // the track's drops as the reference
+    std::vector<double> dSub, dClick, dHat, dTot, dPeak;
+    for (int b = 0; b < nb && b < (int) a.kickMap.size(); ++b)
+        if (a.kickMap[(size_t) b] == 'K')
+        {
+            const auto& P = a.parts[(size_t) b];
+            dSub.push_back (P.sub); dClick.push_back (P.click); dHat.push_back (P.hat); dTot.push_back (P.total); dPeak.push_back (P.tonePeak);
+        }
+    const double refSub = median (dSub), refClick = median (dClick), refHat = median (dHat), refTot = median (dTot), refPeak = median (dPeak);
+
+    // a fading tail of the last drop belongs to the outro (the low end filtered out over its last bars)
+    for (int i = 1; i < (int) song.boxes.size(); ++i)
+    {
+        Box& o = song.boxes[(size_t) i];
+        Box& d = song.boxes[(size_t) i - 1];
+        if (o.type != BoxType::Outro || d.type != BoxType::Drop) continue;
+        int fade = 0;
+        for (int b = d.start + d.len - 1; b > d.start + 1 && b < nb; --b)
+        {
+            if (a.parts[(size_t) b].sub < refSub - 5.0) ++fade; else break;
+        }
+        if (fade > 0 && d.len - fade >= 2) { d.len -= fade; o.start -= fade; o.len += fade; }
+    }
+
+    for (int i = 0; i < (int) song.boxes.size(); ++i)
+    {
+        Box& b = song.boxes[(size_t) i];
+        if (b.type == BoxType::MixCheck || b.type == BoxType::Empty) continue;
+        const int s0 = b.start, s1 = std::min (b.start + b.len, nb);
+        if (s1 <= s0) continue;
+        auto avg = [&] (float Analysis::BarParts::*f) { double t = 0; for (int x = s0; x < s1; ++x) t += a.parts[(size_t) x].*f; return t / (s1 - s0); };
+        if (b.type == BoxType::Drop || b.type == BoxType::IntroFull)
+        {
+            // clap / snare: muted where the track has no clap on 2 and 4
+            if (avg (&Analysis::BarParts::clap) < 1.5) { if (uClap > 0) b.muted.insert (uClap); if (uSnare > 0) b.muted.insert (uSnare); }
+            // open hat: ringing on the "&" -> IN, every off-beat; otherwise out
+            if (uOpen > 0)
+            {
+                if (avg (&Analysis::BarParts::hatRing) > 2.0) { b.include.insert (uOpen); b.laneSets[uOpen].rate = 2; }
+                else b.muted.insert (uOpen);
+            }
+            // closed hat: the steps that have a hat in most bars
+            if (uHat > 0)
+            {
+                int mask = 0;
+                for (int k = 0; k < 16; ++k)
+                {
+                    int n = 0;
+                    for (int x = s0; x < s1; ++x) n += (a.parts[(size_t) x].hatMask >> k) & 1;
+                    if (n * 2 >= s1 - s0) mask |= 1 << k;
+                }
+                int pop = 0, odd = 0;
+                for (int k = 0; k < 16; ++k) { pop += (mask >> k) & 1; odd += (k % 2 == 1) ? ((mask >> k) & 1) : 0; }
+                if (pop >= 11) b.set ("hatStd", 0);
+                else if (mask == ((1 << 2) | (1 << 6) | (1 << 10) | (1 << 14))) b.set ("hatStd", 1);
+                else if (odd == 0 && pop >= 6) b.laneSets[uHat].rate = 3;
+            }
+        }
+        if (b.type == BoxType::SmallMini && uSr > 0)
+        {
+            // screech tension: a loud pitched peak in the mini's bar(s)
+            double pk = -200;
+            for (int x = s0; x < s1; ++x) pk = std::max (pk, (double) a.parts[(size_t) x].tonePeak);
+            if (pk >= refPeak + 2.0) b.include.insert (1000 + uSr);
+        }
+        if ((b.type == BoxType::Mini || b.type == BoxType::Filler || b.type == BoxType::Full) && b.len >= 8 && uSr > 0)
+        {
+            // the fake drop: a drop-out bar (the low end gone, a pitched screech) between pumping bars
+            std::vector<double> subs, pks;
+            for (int x = s0; x < s1; ++x) { subs.push_back (a.parts[(size_t) x].sub); pks.push_back (a.parts[(size_t) x].tonePeak); }
+            const double subMed = median (subs), pkMed = median (pks);
+            for (int c = s0 + 3; c < s1 - 2; ++c)
+            {
+                const auto& P = a.parts[(size_t) c];
+                const double before = a.parts[(size_t) c - 1].sub, after = a.parts[(size_t) c + 1].sub;
+                if (P.sub < std::min (before, after) - 10.0 && before > subMed + 3.0 && P.tonePeak >= pkMed)
+                {
+                    b.include.insert (1000 + uSr);
+                    b.set ("srAt", (c - 3 - s0) + 1);   // the window starts 3 bars before the drop-out (stored +1)
+                    break;
+                }
+            }
+        }
+        if (b.type == BoxType::Outro)
+        {
+            // the outro's type, from what fades and what stays
+            int sound = 0, kick = 0, hats = 0, fade = -1;
+            for (int x = s0; x < s1; ++x)
+            {
+                const auto& P = a.parts[(size_t) x];
+                const int k = x - s0;
+                if (P.total > refTot - 30.0) sound = k + 1;
+                if (kick == k && P.click > refClick - 10.0) kick = k + 1;
+                if (hats == k && P.hat > refHat - 12.0) hats = k + 1;
+                if (fade < 0 && P.sub < refSub - 5.0) fade = k;
+            }
+            int style = 0;
+            if (sound > 0)
+            {
+                if (kick >= sound - 1 && hats >= sound - 1) style = (fade >= 0 && fade < sound) ? 1 : 4;
+                else if (kick < hats - 1) style = 3;
+                else style = 2;
+            }
+            b.set ("oStyle", style);
+            b.set ("oSound", sound);
+            b.set ("oKick", kick);
+            b.set ("oFade", fade + 1);
+        }
+    }
+    // acid sections: the Acid lane IN where they play (from the bar they start, to the bar they end). The detector
+    // loses the acid while it climbs out, so an acid that ends near a box edge with a breakdown next carries on 4 bars
+    // into the breakdown and hands over to screech stabs there
+    std::vector<std::pair<int, int>> secs = a.acid;
+    for (auto& sec : secs)
+        for (size_t bi = 0; bi + 1 < song.boxes.size(); ++bi)
+        {
+            const Box& bx = song.boxes[bi];
+            const Box& nx = song.boxes[bi + 1];
+            const int e = bx.start + bx.len - 1;
+            if (sec.second >= bx.start && sec.second <= e && e - sec.second <= 4 && isBreak (nx.type) && nx.len >= 8) { sec.second = nx.start + 3; break; }
+        }
+    if (uAcid > 0)
+        for (auto& sec : secs)
+            for (auto& b : song.boxes)
+            {
+                if (b.type == BoxType::MixCheck || b.type == BoxType::Empty || b.type == BoxType::Outro) continue;
+                const int e = b.start + b.len - 1;
+                if (sec.second < b.start || sec.first > e) continue;
+                const int key = isDropType (b.type) ? uAcid : 1000 + uAcid;
+                b.include.insert (key);
+                if (sec.first > b.start) b.laneSets[key].entry = sec.first - b.start + 1;
+                if (sec.second < e)
+                {
+                    b.set ("acidLen", sec.second - b.start + 1);
+                    if (isBreak (b.type) && e - sec.second >= 3) b.set ("acidEnds", 1);   // screech stabs take over
+                }
+            }
+}
+// ---------------------------------------------------------------- learn the parts
+static void fft (std::vector<std::complex<double>>& a)
+{
+    const size_t n = a.size();
+    for (size_t i = 1, j = 0; i < n; ++i)
+    {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap (a[i], a[j]);
+    }
+    for (size_t len = 2; len <= n; len <<= 1)
+    {
+        const double ang = -2.0 * kPi / (double) len;
+        const std::complex<double> wl (std::cos (ang), std::sin (ang));
+        for (size_t i = 0; i < n; i += len)
+        {
+            std::complex<double> w (1.0, 0.0);
+            for (size_t k = 0; k < len / 2; ++k)
+            {
+                const auto u = a[i + k], v = a[i + k + len / 2] * w;
+                a[i + k] = u + v;
+                a[i + k + len / 2] = u - v;
+                w *= wl;
+            }
+        }
+    }
+}
+
+static double rmsDb (const std::vector<float>& y, double sr, double a, double b)
+{
+    const long n = (long) y.size();
+    long i0 = std::max (0L, (long) (a * sr)), i1 = std::min (n, (long) (b * sr));
+    if (i1 <= i0) return -120.0;
+    double acc = 0.0;
+    for (long i = i0; i < i1; ++i) acc += (double) y[(size_t) i] * y[(size_t) i];
+    return 10.0 * std::log10 (acc / (double) (i1 - i0) + 1e-18);
+}
+
+void analyseParts (const std::vector<float>& mono, double sr, Analysis& A)
+{
+    A.parts.assign ((size_t) A.bars, {});
+    A.acid.clear();
+    if (A.bars <= 0 || A.bpm <= 0) return;
+    const double st = 60.0 / A.bpm / 4.0, t0 = A.firstBeatSec;
+    const auto sub = filt (mono, sr, 30, 90), clap = filt (mono, sr, 800, 3500), noise = filt (mono, sr, 3500, 8000);
+    const auto hat = filt (mono, sr, 8000, 15000), click = filt (mono, sr, 2000, 5000), mid = filt (mono, sr, 400, 2500);
+    const auto hp = filt (mono, sr, 120, 0);
+    const int N = 2048, NH = 4096;
+    std::vector<double> win ((size_t) N), winH ((size_t) NH);
+    for (int i = 0; i < N; ++i) win[(size_t) i] = 0.5 - 0.5 * std::cos (2.0 * kPi * i / (N - 1));
+    for (int i = 0; i < NH; ++i) winH[(size_t) i] = 0.5 - 0.5 * std::cos (2.0 * kPi * i / (NH - 1));
+    auto spectrum = [&] (const std::vector<float>& y, double t, int n, const std::vector<double>& w)
+    {
+        std::vector<std::complex<double>> a ((size_t) n);
+        const long i0 = (long) (t * sr);
+        for (int i = 0; i < n; ++i)
+        {
+            const long k = i0 + i;
+            a[(size_t) i] = k >= 0 && k < (long) y.size() ? y[(size_t) k] * w[(size_t) i] : 0.0;
+        }
+        fft (a);
+        std::vector<double> mag ((size_t) n / 2);
+        for (int i = 0; i < n / 2; ++i) mag[(size_t) i] = std::abs (a[(size_t) i]) + 1e-9;
+        return mag;
+    };
+    const double dfN = sr / N, dfH = sr / NH;
+    for (int bar = 0; bar < A.bars; ++bar)
+    {
+        auto& P = A.parts[(size_t) bar];
+        const double tb = t0 + bar * 16 * st;
+        if (tb + 16 * st > (double) mono.size() / sr) break;
+        P.sub = (float) rmsDb (sub, sr, tb, tb + 16 * st);
+        P.hat = (float) rmsDb (hat, sr, tb, tb + 16 * st);
+        P.total = (float) rmsDb (mono, sr, tb, tb + 16 * st);
+        double c24 = 0, c13 = 0, n24 = 0, n13 = 0, clk = 0;
+        for (int beat = 0; beat < 4; ++beat)
+        {
+            const double t = tb + beat * 4 * st;
+            const double tc = rmsDb (clap, sr, t + 0.025, t + 0.11), tn = rmsDb (noise, sr, t + 0.025, t + 0.11);
+            if (beat % 2 == 1) { c24 += tc; n24 += tn; } else { c13 += tc; n13 += tn; }
+            clk += rmsDb (click, sr, t, t + 0.015);
+        }
+        P.clap = (float) std::max ((c24 - c13) / 2.0, (n24 - n13) / 2.0);
+        P.click = (float) (clk / 4.0);
+        double ringAnd = 0, ringRest = 0, sOn = 0, sAnd = 0, sEA = 0;
+        std::vector<double> hatOn (16), hatRise (16);
+        std::vector<double> midRms (16);
+        for (int k = 0; k < 16; ++k)
+        {
+            const double t = tb + k * st;
+            hatOn[(size_t) k] = rmsDb (hat, sr, t, t + 0.012);
+            hatRise[(size_t) k] = hatOn[(size_t) k] - rmsDb (hat, sr, t - 0.012, t);
+            const double ring = rmsDb (hat, sr, t + 0.06, t + 0.085) - hatOn[(size_t) k];
+            if (k % 4 == 2) ringAnd += ring / 4.0; else ringRest += ring / 12.0;
+            const double sm = rmsDb (sub, sr, t + 0.02, t + 0.07);
+            if (k % 4 == 0) sOn += sm / 4.0; else if (k % 4 == 2) sAnd += sm / 4.0; else sEA += sm / 8.0;
+            midRms[(size_t) k] = std::pow (10.0, rmsDb (mid, sr, t, t + st * 0.5) / 20.0);
+        }
+        P.hatRing = (float) (ringAnd - ringRest);
+        P.subOn = (float) sOn; P.subAnd = (float) sAnd; P.subEA = (float) sEA;
+        std::vector<double> sortedOn (hatOn);
+        std::sort (sortedOn.begin(), sortedOn.end());
+        const double med = sortedOn[8];
+        for (int k = 0; k < 16; ++k) if (hatRise[(size_t) k] > 1.0 && hatOn[(size_t) k] > med - 1.0) P.hatMask |= 1 << k;
+        {
+            double mean = 0, var = 0;
+            for (double v : midRms) mean += v / 16.0;
+            for (double v : midRms) var += (v - mean) * (v - mean) / 16.0;
+            P.gate16 = (float) (mean > 0 ? std::sqrt (var) / mean : 1.0);
+        }
+        // pitched peak and the 200-3000 Hz centre, at every 16th
+        double pk = 0, tn = 0, cen = 0;
+        for (int k = 0; k < 16; ++k)
+        {
+            const auto mag = spectrum (mono, tb + k * st, N, win);
+            const int lo = (int) (400 / dfN), hi = (int) (5000 / dfN);
+            std::vector<double> band (mag.begin() + lo, mag.begin() + hi);
+            const auto mx = std::max_element (band.begin(), band.end());
+            std::vector<double> srt (band);
+            std::nth_element (srt.begin(), srt.begin() + (long) srt.size() / 2, srt.end());
+            pk += 20.0 * std::log10 (*mx) / 16.0;
+            tn += *mx / (srt[srt.size() / 2] + 1e-9) / 16.0;
+            double num = 0, den = 0;
+            for (int i = (int) (200 / dfN); i < (int) (3000 / dfN); ++i) { num += mag[(size_t) i] * i * dfN; den += mag[(size_t) i]; }
+            cen += num / (den + 1e-9) / 16.0;
+        }
+        P.tonePeak = (float) pk; P.tone = (float) tn; P.centroid = (float) cen;
+        // between the kicks: bass-register notes (harmonic sum) and the sawtooth harmonic ladder
+        int prevNote = -1, changes = 0;
+        double lad = 0; int ladN = 0;
+        for (int k = 0; k < 16; ++k)
+        {
+            if (k % 4 == 0) continue;
+            const double t = tb + k * st + 0.005;
+            const auto full = spectrum (mono, t, NH, winH);
+            const auto hps = spectrum (hp, t, NH, winH);
+            auto lg = [&] (const std::vector<double>& m, double f)
+            {
+                const double x = f / dfH;
+                const int i = (int) x;
+                if (i + 1 >= (int) m.size()) return std::log (1e-9);
+                const double fr = x - i;
+                return std::log (m[(size_t) i]) * (1 - fr) + std::log (m[(size_t) i + 1]) * fr;
+            };
+            double best = -1e9, bestF = 0;
+            for (double f = 45; f < 400; f += 0.5)
+            {
+                double sc = 0;
+                for (int h = 1; h <= 6; ++h) sc += lg (full, f * h);
+                if (sc > best) { best = sc; bestF = f; }
+            }
+            const int note = (int) std::lround (69 + 12 * std::log2 (bestF / 440.0));
+            if (prevNote >= 0 && note != prevNote) ++changes;
+            prevNote = note;
+            double bl = -1e9;
+            for (double f = 70; f < 700; f += 2.0)
+            {
+                double hs = 0, gs = 0;
+                for (int h = 1; h <= 8; ++h) { hs += lg (hps, f * h); gs += lg (hps, f * (h + 0.5)); }
+                bl = std::max (bl, (hs - gs) / 8.0);
+            }
+            lad += bl; ++ladN;
+        }
+        P.noteChanges = changes;
+        P.ladder = (float) (ladN > 0 ? lad / ladN : 0.0);
+    }
+    // acid sections: compared with this track's own drops (the median of the full-kick bars), a bar is acid-like when
+    // its 16ths are filled in, its bass-register notes keep changing and it has a sawtooth harmonic ladder;
+    // smoothed over 7 bars, runs of 20+ bars
+    std::vector<double> g, l, c;
+    for (int b = 0; b < A.bars && b < (int) A.kickMap.size(); ++b)
+        if (A.kickMap[(size_t) b] == 'K') { g.push_back (A.parts[(size_t) b].gate16); l.push_back (A.parts[(size_t) b].ladder); c.push_back (A.parts[(size_t) b].noteChanges); }
+    auto median = [] (std::vector<double> v, double def) { if (v.empty()) return def; std::nth_element (v.begin(), v.begin() + (long) v.size() / 2, v.end()); return v[v.size() / 2]; };
+    const double gMed = median (g, 0.6), lMed = median (l, 1.09), cMed = median (c, 2.0);
+    std::vector<double> score ((size_t) A.bars, 0.0);
+    for (int b = 0; b < A.bars; ++b)
+    {
+        const auto& P = A.parts[(size_t) b];
+        if (P.centroid > 1550.0 || P.total < -60.0) continue;
+        score[(size_t) b] = (P.gate16 < gMed - 0.2 ? 1 : 0) + (P.noteChanges >= cMed + 2.5 ? 1 : 0) + (P.ladder >= lMed + 0.1 ? 1 : 0);
+    }
+    std::vector<int> on;
+    for (int b = 0; b < A.bars; ++b)
+    {
+        double acc = 0; int n = 0;
+        for (int d = -3; d <= 3; ++d) if (b + d >= 0 && b + d < A.bars) { acc += score[(size_t) (b + d)]; ++n; }
+        if (n > 0 && acc / n >= 2.0) on.push_back (b);
+    }
+    for (size_t i = 0; i < on.size();)
+    {
+        size_t j = i;
+        while (j + 1 < on.size() && on[j + 1] - on[j] <= 4) ++j;
+        if (on[j] - on[i] + 1 >= 20) A.acid.push_back ({ on[i], on[j] });
+        i = j + 1;
+    }
+}
+
 } // namespace bb
+

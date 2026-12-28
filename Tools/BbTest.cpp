@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.5.0", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.6.0", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -235,7 +235,7 @@ int main (int argc, char** argv)
         {
             // This section: just the selected drop box, as a clip covering only its bars
             const auto& db = p.song.boxes[(size_t) drop];
-            p.dragSection = true;
+            p.dragMode = 1;
             int boxHats = 0;
             double firstBoxHat = 1e9;
             for (auto& n : bb::generateBox (p.song, drop, p.genOptions())) if (n.lane == hatLane) { ++boxHats; firstBoxHat = juce::jmin (firstBoxHat, n.beat); }
@@ -264,7 +264,7 @@ int main (int argc, char** argv)
             auto mmc = readMidi (p.allLanesMidiForDrag());
             check (mmc != nullptr && trackNames (*mmc) == breakNames && p.getStatus().contains ("at bar " + juce::String (p.song.songStartBar + 148)), "This section works on the mix check: " + p.getStatus());
             p.selectedUid = db.uid;
-            p.dragSection = false;
+            p.dragMode = 0;
         }
         bool kickOnlyInMixCheck = true, kickFound = false, mixNotes = false;
         for (int t = 1; ms && t < ms->getNumTracks(); ++t)
@@ -382,7 +382,7 @@ int main (int argc, char** argv)
             p.song.key = 7; p.song.scale = 2;
             bb::applyKey (p.song);
         }
-        p.dragSection = true;
+        p.dragMode = 1;
         p.songChanged();
         check (p.boxNotes (full).size() > 0 && b.hist.size() == 3, "dice history " + juce::String ((int) b.hist.size()) + " (was " + juce::String ((int) before) + " notes)");
     }
@@ -414,7 +414,7 @@ int main (int argc, char** argv)
         check (p2.keepAliveMode == p.keepAliveMode, "empty-lane setting restored");
         check (p2.song.boxes[(size_t) p2.song.boxAtBar (100)].include == p.song.boxes[(size_t) p.song.boxAtBar (100)].include
                && ! p2.song.boxes[(size_t) p2.song.boxAtBar (100)].include.empty() && p2.song.boxes[(size_t) p2.song.boxAtBar (100)].geti ("diceLanes") == 1
-               && p2.dragSection, "IN lanes, Dice lanes and the drag switch restored");
+               && p2.dragMode == 1, "IN lanes, Dice lanes and the drag switch restored");
         {
             const auto* a = bb::laneSetFor (p.song, p.song.boxAtBar (100), 8);
             const auto* c = bb::laneSetFor (p2.song, p2.song.boxAtBar (100), 8);
@@ -484,7 +484,7 @@ int main (int argc, char** argv)
         check ((int) p.song.boxes.size() == n0 + 1 && p.song.boxes[3].type == bb::BoxType::Full, "added a filler and stretched it into a full breakdown");
         const int drop = p.song.boxAtBar (p.song.boxes[4].start + 2);
         p.selectedUid = p.song.boxes[(size_t) drop].uid;
-        p.dragSection = false;
+        p.dragMode = 0;
         p.songChanged();
         auto f = p.laneMidiForDrag (0);
         auto mf = readMidi (f);
@@ -556,8 +556,35 @@ int main (int argc, char** argv)
                 if (nm == "Screech Riser") srNotes = countNoteOns (*mm->getTrack (t));
                 if (nm == "Rumble") rmNotes = countNoteOns (*mm->getTrack (t));
             }
-            check (tracks == 29 && nms.indexOf ("Screech Riser") == nms.indexOf ("Screech Stab") + 1 && nms.indexOf ("Rumble") == nms.indexOf ("Mid Bass") + 1,
-                   "29 tracks: Rumble after Mid Bass, Screech Riser after Screech Stab");
+            check (tracks == 30 && nms.indexOf ("Screech Riser") == nms.indexOf ("Screech Stab") + 1 && nms.indexOf ("Rumble") == nms.indexOf ("Mid Bass") + 1 && nms.indexOf ("Acid") == nms.indexOf ("Screech Riser") + 1,
+                   "30 tracks: Rumble after Mid Bass, Screech Riser and Acid after Screech Stab");
+            // the full song in one file: every box, the same 30 tracks, as long as the song
+            auto fs = readMidi (pv.fullSongMidiForDrag());
+            double lastOn = 0;
+            int fsNotes = 0;
+            for (int t = 1; fs && t < fs->getNumTracks(); ++t)
+                for (int i = 0; i < fs->getTrack (t)->getNumEvents(); ++i)
+                {
+                    const auto& m = fs->getTrack (t)->getEventPointer (i)->message;
+                    if (m.isNoteOn()) { ++fsNotes; lastOn = juce::jmax (lastOn, m.getTimeStamp()); }
+                }
+            check (fs != nullptr && fs->getNumTracks() - 1 == 30 && lastOn > (pv.song.bars - 8) * 4 * 960.0 && fsNotes > 3000,
+                   "DRAG FULL SONG: 30 tracks, " + juce::String (fsNotes) + " notes, up to the mix check");
+            pv.dragMode = 2;
+            int hatD = -1;
+            for (int i = 0; i < (int) pv.song.dropLanes.size(); ++i) if (pv.song.dropLanes[(size_t) i].role == bb::Role::ClosedHat) hatD = i;
+            be->select (pv.song.boxes[(size_t) pv.song.boxAtBar (10)].uid);
+            pump (100);
+            auto one = readMidi (pv.laneMidiForDrag (hatD));
+            int hatNotes = 0;
+            for (int t = 1; fs && t < fs->getNumTracks(); ++t)
+            {
+                juce::String nm;
+                for (int i = 0; i < fs->getTrack (t)->getNumEvents(); ++i) if (fs->getTrack (t)->getEventPointer (i)->message.isTrackNameEvent()) nm = fs->getTrack (t)->getEventPointer (i)->message.getTextFromTextMetaEvent();
+                if (nm == "Closed Hat") hatNotes = countNoteOns (*fs->getTrack (t));
+            }
+            check (one != nullptr && countNoteOns (*one->getTrack (0)) == hatNotes && hatNotes > 0, "Full song lane drag: the closed hat across everything (" + juce::String (hatNotes) + ")");
+            pv.dragMode = 0;
             check (srNotes > 40 && rmNotes == 20, "breakdown drag: the fake drop on Screech Riser (" + juce::String (srNotes) + ") and Rumble (" + juce::String (rmNotes) + ")");
         }
         {

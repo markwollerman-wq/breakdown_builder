@@ -572,11 +572,99 @@ static ScrPhase screechPhase (int barInWindow, int w)
     return ScrPhase::Pump;
 }
 
+// ---------------------------------------------------------------- Acid
+// notes for one box: lane is the lane number in this box's lane space; root is the lane's key note (drops) or
+// kBaseNote (breakdowns, where notes are relative); loopNote is the note that plays a loop at its own pitch (C3)
+struct AcidOut { std::vector<int> responseBars; std::vector<std::vector<int>> lineBar; };
+static AcidOut genAcid (Out& o, const Box& b, int lane, int root, int loopNote, int scale, bool endsHere, uint32_t seed)
+{
+    AcidOut res;
+    const int style = b.geti ("acidStyle"), cr = b.geti ("acidCR");
+    const int len = b.geti ("acidLen") > 0 ? std::min (b.len, b.geti ("acidLen")) : b.len;
+    const int A = cr == 0 ? 0 : (cr == 3 ? 8 : cr == 2 ? 8 : 4), R = cr == 0 ? 0 : (cr == 2 ? 4 : cr == 3 ? 8 : 4);
+    auto kind = [&] (int bar)   // 0 acid, 1 gap, 2 screech answers
+    {
+        if (A == 0) return 0;
+        const int p = bar % (A + R);
+        return p < A - 1 ? 0 : p == A - 1 ? 1 : 2;
+    };
+    const bool climb = b.geti ("acidClimb") == 1 && (endsHere || b.geti ("acidLen") > 0) && len >= 4;
+    auto climbStep = [&] (int bar) { return climb && bar >= len - 3 ? bar - (len - 3) + 1 : 0; };   // 1..3 in the last 3 bars
+    // the line: a 16-step 303 pattern from the box's dice, varied every 4 bars
+    Rng r (seed);
+    const auto& sc = scaleSteps (scale);
+    std::vector<int> pool { 0, 0, 0, 12, sc[2], sc[4], sc[6], sc[3] };
+    std::vector<std::vector<std::array<int, 4>>> pats (2, std::vector<std::array<int, 4>> (16));
+    for (auto& pt : pats)
+        for (int s = 0; s < 16; ++s)
+            pt[(size_t) s] = { r.uni() < 0.72 ? 1 : 0, pool[(size_t) r.range (0, (int) pool.size() - 1)], r.uni() < 0.3 ? 1 : 0, r.uni() < 0.2 ? 1 : 0 };
+    static const int climbOff[4] = { 0, 3, 7, 12 };
+    int runStart = -1;
+    auto flushLoop = [&] (int from, int to)   // Loop / Phrase notes over acid bars [from, to)
+    {
+        if (from < 0 || to <= from) return;
+        if (style == 0) o.add (lane, from * 4.0, 104, (to - from) * 4.0 - 0.05, loopNote);
+        else for (int bar = from; bar < to; bar += 4) o.add (lane, bar * 4.0, 104, std::min (4, to - bar) * 4.0 - 0.05, loopNote);
+    };
+    for (int bar = 0; bar < len; ++bar)
+    {
+        const int k = kind (bar), cs = climbStep (bar);
+        if (k == 2) res.responseBars.push_back (bar);
+        if (style == 2)
+        {
+            if (k != 0) continue;
+            const auto& pt = pats[(size_t) ((bar / 4) % 2)];
+            std::vector<int> offs;
+            for (int s = 0; s < 16; ++s)
+            {
+                const auto& st = pt[(size_t) s];
+                if (! st[0]) continue;
+                const int off = st[1] + climbOff[cs];
+                o.add (lane, bar * 4.0 + s * 0.25, st[2] ? 120 : 92, st[3] ? 0.32 : 0.2, root + off);
+                offs.push_back (off);
+            }
+            res.lineBar.push_back (offs);
+            continue;
+        }
+        // Loop / Phrase: runs of acid bars; the climb bars get their own notes, a step higher each bar
+        const bool plain = k == 0 && cs == 0;
+        if (plain && runStart < 0) runStart = bar;
+        if (! plain) { flushLoop (runStart, bar); runStart = -1; }
+        if (k == 0 && cs > 0) o.add (lane, bar * 4.0, 108, 3.95, loopNote + climbOff[cs]);
+    }
+    flushLoop (runStart, len);
+    return res;
+}
+
+// screech stabs scattered after the acid: sparse and high, denser and climbing towards the drop, the last bar left empty
+static void genScatter (Out& o, int lane, int root, int fromBar, int toBar, uint32_t seed)
+{
+    Rng r (seed);
+    const int last = toBar - 1;   // empty
+    const int span = std::max (1, last - fromBar);
+    for (int bar = fromBar; bar < last; ++bar)
+    {
+        const double p = (double) (bar - fromBar + 1) / span;   // 0..1 through the section
+        const int hits = 1 + (int) std::lround (p * p * 6.0);
+        std::set<int> steps;
+        while ((int) steps.size() < hits) steps.insert (r.range (0, 15));
+        int k = 0;
+        for (int s : steps)
+        {
+            const int up = 12 + (int) std::lround (p * 12.0) + (p > 0.7 ? k : 0);   // climbs up to two octaves over the root
+            o.add (lane, bar * 4.0 + s * 0.25, 96 + (int) std::lround (p * 24.0), 0.2, root + up);
+            ++k;
+        }
+    }
+}
+
 struct Ctx
 {
     double energy = 0.7;
     int groupOffset = 0, groupLen = 8, indexInGroup = 0;
     bool afterBreak = false, afterBigBreak = false, beforeBreak = false, beforeDrop = false, isMain = false, scratch = false;
+    bool acidContinues = false;   // the next box has the Acid lane IN too
+    int scale = 0;
 };
 
 // 16-step pattern for one role in one bar. vel: x accent, o normal, g ghost
@@ -680,6 +768,29 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
             }
             for (int bar = 0; bar < b.len; ++bar)
                 for (int k = 0; k < 4; ++k) o.add (L, bar * 4.0 + k, 120, 0.25, lane.note);
+            continue;
+        }
+        if (r == Role::Acid)
+        {
+            if (! b.include.count (lane.uid)) continue;
+            const auto res = genAcid (o, b, L, lane.note, kBaseNote, c.scale, ! c.acidContinues, mix32 (b.seed, (uint32_t) lane.uid * 41u + 9u));
+            // call & response: the screech answers on the Screech Stab lane
+            int stabL = -1;
+            for (size_t k = 0; k < song.dropLanes.size(); ++k) if (song.dropLanes[k].enabled && song.dropLanes[k].role == Role::Stab) { stabL = (int) k; break; }
+            if (stabL >= 0)
+            {
+                Rng rr (b.seed);
+                for (int bar : res.responseBars)
+                {
+                    const int sn = song.dropLanes[(size_t) stabL].note;
+                    if (b.geti ("acidStyle") == 2 && ! res.lineBar.empty())
+                    {
+                        const auto& offs = res.lineBar.back();
+                        for (size_t q = 0; q < offs.size() && q < 16; ++q) o.add (stabL, bar * 4.0 + (double) q * (16.0 / (double) offs.size()) * 0.25, 100, 0.2, sn + offs[q]);
+                    }
+                    else screechBar (o, stabL, bar * 4.0, sn, ScrPhase::Pump, rr, false);
+                }
+            }
             continue;
         }
         if (r == Role::Rumble)
@@ -911,7 +1022,7 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
         if (r == Role::Crash || r == Role::Impact) continue;
         const double frac = n.beat - std::floor (n.beat);
         if (swing > 0 && (std::abs (frac - 0.25) < 1e-6 || std::abs (frac - 0.75) < 1e-6)) n.beat += swing * 0.25 * 0.66;
-        if (hum > 0 && ! isKickRole (r) && ! isBassRole (r) && r != Role::ScreechRiser && r != Role::Rumble)
+        if (hum > 0 && ! isKickRole (r) && ! isBassRole (r) && r != Role::ScreechRiser && r != Role::Rumble && r != Role::Acid)
         {
             if (isStd (n.lane))
             {
@@ -946,6 +1057,11 @@ void genMixCheck (Out& o, const Song& song, const Box& b)
         {
             for (int bar = 0; bar < b.len; ++bar)
                 for (int k = 0; k < 4; ++k) o.add ((int) li, bar * 4.0 + k, 110, 0.25, lane.note);
+            continue;
+        }
+        if (r == Role::Acid)
+        {
+            o.add ((int) li, 0.0, 104, b.len * 4.0 - 0.05, kBaseNote);   // your acid loop all through (C3: at its own pitch)
             continue;
         }
         if (r == Role::ScreechRiser)
@@ -1188,7 +1304,16 @@ static void genBreakExtras (Out& o, const Song& song, int index)
         if (dl.role == Role::Rumble && rumbleLane < 0) rumbleLane = kNumBreakLanes + li;
     }
     int wStart = -1, wLen = 0, dropOutBar = -1;
-    if (srLane >= 0 && b.include.count (1000 + srUid))
+    if (srLane >= 0 && b.include.count (1000 + srUid) && b.len <= 2)
+    {
+        // a small mini: screech tension - Fall into a breakdown, Climb into a drop (Restricted's bar 24)
+        Rng sr (mix32 (b.seed, (uint32_t) srUid * 29u + 5u));
+        bool intoDrop = true;
+        if (index + 1 < (int) song.boxes.size()) intoDrop = isDropType (song.boxes[(size_t) index + 1].type);
+        for (int k = 0; k < b.len; ++k)
+            screechBar (o, srLane, k * 4.0, kBaseNote, k < b.len - 1 ? ScrPhase::Pump : (intoDrop ? ScrPhase::Riser : ScrPhase::Fall), sr, (b.seed >> 3) & 1u);
+    }
+    else if (srLane >= 0 && b.include.count (1000 + srUid))
     {
         // line up with the breakdown's own fake drop (a run of 2+ bars of 4/4 kicks that isn't the build into the drop) ...
         std::vector<int> kicksPerBar ((size_t) b.len, 0);
@@ -1204,7 +1329,12 @@ static void genBreakExtras (Out& o, const Song& song, int index)
                 runStart = -1;
             }
         }
-        // ... or make the window: Screech Riser Length bars, ending 2 bars before the drop (room for the sweep in)
+        // ... or where the track has it (learned), or make the window: Screech Riser Length bars, ending 2 bars before the drop
+        if (b.geti ("srAt") > 0)
+        {
+            wStart = std::min (b.len - 1, b.geti ("srAt") - 1);
+            wLen = std::min (2 + 2 * std::clamp (b.geti ("srLen"), 0, 3), b.len - wStart);
+        }
         if (wStart < 0)
         {
             const int L = 2 + 2 * std::clamp (b.geti ("srLen"), 0, 3);
@@ -1271,6 +1401,49 @@ static void genBreakExtras (Out& o, const Song& song, int index)
         }
         return false;
     };
+    // ---- acid in a breakdown, and the screech stabs that can take over from it
+    int acidLane = -1, acidUid = 0, stabLane = -1, stabUid = 0, acidNote = 0;
+    for (int li = 0; li < (int) song.dropLanes.size(); ++li)
+    {
+        const auto& dl = song.dropLanes[(size_t) li];
+        if (! dl.enabled) continue;
+        if (dl.role == Role::Acid && acidLane < 0) { acidLane = kNumBreakLanes + li; acidUid = dl.uid; acidNote = dl.note; }
+        if (dl.role == Role::Stab && stabLane < 0) { stabLane = kNumBreakLanes + li; stabUid = dl.uid; }
+    }
+    int scatterFrom = -1;
+    if (acidLane >= 0 && b.include.count (1000 + acidUid))
+    {
+        bool cont = false;
+        if (index + 1 < (int) song.boxes.size())
+        {
+            const Box& nx = song.boxes[(size_t) index + 1];
+            cont = nx.include.count (isDropType (nx.type) ? acidUid : 1000 + acidUid) > 0;
+        }
+        const auto res = genAcid (o, b, acidLane, kBaseNote, kBaseNote + (kBaseNote - acidNote), song.scale, ! cont, mix32 (b.seed, (uint32_t) acidUid * 41u + 9u));
+        if (stabLane >= 0)
+        {
+            Rng rr (b.seed);
+            for (int bar : res.responseBars)
+            {
+                if (b.geti ("acidStyle") == 2 && ! res.lineBar.empty())
+                {
+                    const auto& offs = res.lineBar.back();
+                    for (size_t q = 0; q < offs.size() && q < 16; ++q) o.add (stabLane, bar * 4.0 + (double) q * (16.0 / (double) offs.size()) * 0.25, 100, 0.2, kBaseNote + offs[q]);
+                }
+                else screechBar (o, stabLane, bar * 4.0, kBaseNote, ScrPhase::Pump, rr, false);
+            }
+        }
+        if (b.geti ("acidEnds") == 1 && b.geti ("acidLen") > 0 && b.geti ("acidLen") < b.len - 1) scatterFrom = b.geti ("acidLen");
+    }
+    if (scatterFrom < 0 && index > 0 && acidLane >= 0)
+    {
+        // the acid ran to the end of the box before and was set to end into screech stabs
+        const Box& pv = song.boxes[(size_t) index - 1];
+        if (pv.include.count (isDropType (pv.type) ? acidUid : 1000 + acidUid) && pv.geti ("acidEnds") == 1 && pv.geti ("acidLen") <= 0) scatterFrom = 0;
+    }
+    if (scatterFrom < 0 && stabLane >= 0 && b.geti ("stabStyle") == 1 && b.include.count (1000 + stabUid)) scatterFrom = 0;
+    if (scatterFrom >= 0 && stabLane >= 0 && b.len - scatterFrom >= 2) genScatter (o, stabLane, kBaseNote, scatterFrom, b.len, mix32 (b.seed, (uint32_t) stabUid * 37u));
+
     for (int li = 0; li < (int) song.dropLanes.size(); ++li)
     {
         const auto& dl = song.dropLanes[(size_t) li];
@@ -1280,7 +1453,8 @@ static void genBreakExtras (Out& o, const Song& song, int index)
         const bool in = defaultBreakIn (dl.role, b.type) ? ! b.notIncluded.count (key) : b.include.count (key) > 0;
         if (! in) continue;
         const Role r = dl.role;
-        if (r == Role::ScreechRiser) continue;   // the window above
+        if (r == Role::ScreechRiser || r == Role::Acid) continue;   // the window above / the acid below
+        if (r == Role::Stab && scatterFrom >= 0) continue;          // scattered below
         Rng lr (mix32 (b.seed ^ ((uint32_t) dl.uid * 2654435761u), (uint32_t) dl.uid * 191u + 17u));
         if (r == Role::Rumble)
         {
@@ -1362,6 +1536,49 @@ static void genBreakExtras (Out& o, const Song& song, int index)
     }
 }
 
+// outros: Strip-down (the lanes leave in stages), Low-cut fade (everything stays, the low end fades and the kick
+// thins out), Kick out, hats ride (the hats carry the last bars) or Hard stop (everything to the end) - learned from
+// the track (Auto) or chosen
+static void genOutro (Out& o, const Song& song, const Box& b, const Ctx& c)
+{
+    int style = b.geti ("outroStyle");
+    if (style == 0) style = b.geti ("oStyle") > 0 ? b.geti ("oStyle") : 1;
+    const int sound = b.geti ("oSound") > 0 ? std::min (b.len, b.geti ("oSound")) : b.len;
+    if (style == 2) genDrop (o, song, b, c);
+    else
+    {
+        Box full = b;
+        full.type = BoxType::Drop;   // the full groove, at the outro's lighter energy
+        genDrop (o, song, full, c);
+    }
+    auto roleOf = [&] (int lane) { return lane >= 0 && lane < (int) song.dropLanes.size() ? song.dropLanes[(size_t) lane].role : Role::Count; };
+    o.removeIf ([&] (const Note& n) { return n.beat >= sound * 4.0 - 1e-6; });
+    if (style == 3)
+    {
+        const int kick = b.geti ("oKick") > 0 ? std::min (sound, b.geti ("oKick")) : std::max (1, sound / 2);
+        o.removeIf ([&] (const Note& n)
+        {
+            const Role r = roleOf (n.lane);
+            return n.beat >= kick * 4.0 - 1e-6 && r != Role::ClosedHat && r != Role::OpenHat;
+        });
+    }
+    if (style == 1)
+    {
+        const int fade = b.geti ("oFade") > 0 ? std::min (sound - 1, b.geti ("oFade") - 1) : std::max (0, sound - 4);
+        const int span = std::max (1, sound - fade);
+        for (auto& n : o.v)
+        {
+            const int bar = (int) (n.beat / 4.0);
+            if (bar < fade) continue;
+            const double f = 1.0 - (double) (bar - fade + 1) / (span + 1);
+            const Role r = roleOf (n.lane);
+            if (isBassRole (r) || r == Role::Rumble) n.vel = (int) std::lround (n.vel * f);
+            if (isKickRole (r) && f < 0.35) n.lane = kDropKickThin;   // the low end is gone: the thin kick
+        }
+        o.removeIf ([&] (const Note& n) { return n.vel < 12; });
+    }
+}
+
 static std::vector<Note> generateRaw (const Song& song, int index, const GenOptions& opt)
 {
     Out o;
@@ -1384,7 +1601,7 @@ static std::vector<Note> generateRaw (const Song& song, int index, const GenOpti
         case BoxType::IntroFull:
         case BoxType::Outro:
         {
-            if (b.type == BoxType::Outro && ! song.scratch()) break;   // a learned track already has its outro
+            // outros are made on learned tracks too (their style learned from the track)
             Ctx c;
             c.energy = boxEnergy (song, index);
             c.scratch = song.scratch();
@@ -1404,6 +1621,19 @@ static std::vector<Note> generateRaw (const Song& song, int index, const GenOpti
                 c.beforeDrop = nx == BoxType::Drop || nx == BoxType::IntroFull;
             }
             c.isMain = b.type == BoxType::Drop && b.start == mainDropStart (song);
+            c.scale = song.scale;
+            if (index + 1 < (int) song.boxes.size())
+                for (auto& dl : song.dropLanes)
+                    if (dl.role == Role::Acid)
+                    {
+                        const Box& nx = song.boxes[(size_t) index + 1];
+                        c.acidContinues = nx.include.count (isDropType (nx.type) ? dl.uid : 1000 + dl.uid) > 0;
+                    }
+            if (b.type == BoxType::Outro)
+            {
+                genOutro (o, song, b, c);
+                break;
+            }
             genDrop (o, song, b, c);
             break;
         }
@@ -1544,7 +1774,7 @@ static void snapLanesToKey (std::vector<Note>& v, const Song& song, const Box& b
         if (drop) { d = n.lane; root = d >= 0 && d < (int) song.dropLanes.size() ? song.dropLanes[(size_t) d].note : 0; }
         else if (n.lane >= kNumBreakLanes) { d = n.lane - kNumBreakLanes; root = kBaseNote; }
         if (d < 0 || d >= (int) song.dropLanes.size() || ! song.dropLanes[(size_t) d].followsKey) continue;
-        if (song.dropLanes[(size_t) d].role == Role::ScreechRiser) continue;   // its chromatic climb is the point
+        if (song.dropLanes[(size_t) d].role == Role::ScreechRiser || song.dropLanes[(size_t) d].role == Role::Acid) continue;   // chromatic climb / already in key
         n.note = std::clamp (root + snapToScale (n.note - root, song.scale), 0, 127);
     }
 }
@@ -1579,7 +1809,13 @@ static std::vector<Note> generateCore (const Song& song, int index, const GenOpt
             for (auto& n : alt) if (n.lane == lane) v.push_back (n);
         }
         if ((dropLike || (isBreak (b.type) && lane >= kNumBreakLanes)) && ls.entry > 1)
-            v.erase (std::remove_if (v.begin(), v.end(), [&] (const Note& n) { return n.lane == lane && n.beat < (ls.entry - 1) * 4.0 - 1e-6; }), v.end());
+        {
+            // comes in at bar n: earlier hits go; a long note (a loop) that runs past that bar starts there instead
+            const double cut = (ls.entry - 1) * 4.0;
+            for (auto& n : v)
+                if (n.lane == lane && n.beat < cut - 1e-6 && n.beat + n.len > cut + 0.25) { n.len -= cut - n.beat; n.beat = cut; }
+            v.erase (std::remove_if (v.begin(), v.end(), [&] (const Note& n) { return n.lane == lane && n.beat < cut - 1e-6; }), v.end());
+        }
         // Rate keeps the bars the lane plays (energy, Comes In At) and sets the grid; density then thins or fills it
         if (ls.rate > 0 && (isDropType (b.type) || lane >= kNumBreakLanes)) applyRate (v, lane, ls.rate);
         if (! std || ls.rate > 0) applyDensity (v, lane, ls.density, b.seed ^ ls.seed);

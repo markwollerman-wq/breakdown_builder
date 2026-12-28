@@ -559,7 +559,7 @@ void LaneGrid::rebuild()
             addAndMakeVisible (*r.inBtn);
         }
         r.drag = std::make_unique<DragOut> ("", [this, lane] { return proc.laneMidiForDrag (lane); });
-        r.drag->setTooltip (dropBox ? (proc.dragSection ? "Drag this lane of this section into Ableton at the box's first bar" : "Drag this lane into Ableton: one clip for the whole song (drops only), drop it at bar 1")
+        r.drag->setTooltip (proc.dragMode == 2 ? "Drag this lane across the full song (drops and breakdowns), drop it at bar 1" : dropBox ? (proc.dragMode == 1 ? "Drag this lane of this section into Ableton at the box's first bar" : "Drag this lane into Ableton: one clip for the whole song (drops only), drop it at bar 1")
                                     : "Drag this lane of this breakdown into Ableton at the box's first bar, onto the same track as that sound's drop clip");
         for (juce::Component* c : { (juce::Component*) r.mute.get(), (juce::Component*) r.lock.get(), (juce::Component*) r.solo.get(), (juce::Component*) r.drag.get() })
             addAndMakeVisible (c);
@@ -628,7 +628,7 @@ void LaneGrid::paint (juce::Graphics& g)
         return;
     }
     const auto& b = proc.song.boxes[(size_t) boxIndex];
-    const juce::String head = dropBox ? (proc.dragSection ? "DROP LANES  -  THIS SECTION: drag into Ableton at bar " + juce::String (proc.song.songStartBar + b.start) + ", onto the same tracks"
+    const juce::String head = proc.dragMode == 2 ? juce::String ("LANES  -  FULL SONG: each lane drags across everything (drops and breakdowns), drop it at bar " + juce::String (proc.song.songStartBar)) : dropBox ? (proc.dragMode == 1 ? "DROP LANES  -  THIS SECTION: drag into Ableton at bar " + juce::String (proc.song.songStartBar + b.start) + ", onto the same tracks"
                                                           : "DROP LANES  -  each lane drags as ONE clip for the whole song (drops only), drop it at bar " + juce::String (proc.song.songStartBar))
                                       : "BREAKDOWN LANES  -  drag into Ableton at bar " + juce::String (proc.song.songStartBar + b.start) + ", onto the same tracks as the drops";
     g.drawText (head, juce::Rectangle<int> (10, 2, getWidth() - 20, headerH - 2), juce::Justification::centredLeft);
@@ -914,7 +914,8 @@ void LaneManager::resized()
 BbEditor::BbEditor (BbProcessor& p)
     : AudioProcessorEditor (&p), proc (p), timeline (*this, p), lanes (*this, p), lanePanel (*this, p), laneMgr (*this, p),
       dragAll ("DRAG ALL LANES", [this] { return proc.allLanesMidiForDrag(); }),
-      dragBreaks ("DRAG ALL BREAKS", [this] { return proc.allBreaksMidiForDrag(); })
+      dragBreaks ("ALL BREAKS", [this] { return proc.allBreaksMidiForDrag(); }),
+      dragFull ("FULL SONG", [this] { return proc.fullSongMidiForDrag(); })
 {
     setLookAndFeel (&look);
     setWantsKeyboardFocus (true);
@@ -1051,8 +1052,9 @@ BbEditor::BbEditor (BbProcessor& p)
     lanesBtn.onClick = [this] { showLaneManager (! laneMgr.isVisible()); };
     dragAll.setTooltip ("Every lane in one MIDI file, always the same tracks in the same order (blank where a box has nothing). On a breakdown: this breakdown, at its bar. On a drop: the whole song (drops only), at bar 1");
     dragBreaks.setTooltip ("Every breakdown in the song in one MIDI file, one track per lane, from bar 1");
+    dragFull.setTooltip ("Everything in one MIDI file: intro, drops, breakdowns, outro and the mix check, every lane on its own track, from bar 1");
     for (juce::Component* c : { (juce::Component*) &previewBtn, (juce::Component*) &loopBtn, (juce::Component*) &underBtn, (juce::Component*) &syncBtn,
-                                (juce::Component*) &lanesBtn, (juce::Component*) &dragAll, (juce::Component*) &dragBreaks })
+                                (juce::Component*) &lanesBtn, (juce::Component*) &dragAll, (juce::Component*) &dragBreaks, (juce::Component*) &dragFull })
         addAndMakeVisible (c);
     status.setFont (wfont (12.0f));
     status.setColour (juce::Label::textColourId, grey);
@@ -1074,11 +1076,13 @@ BbEditor::BbEditor (BbProcessor& p)
     dragLbl.setJustificationType (juce::Justification::centredRight);
     dragBox.addItem ("Whole song", 1);
     dragBox.addItem ("This section", 2);
+    dragBox.addItem ("Full song", 3);
     dragBox.setTooltip ("On a drop box: Whole song drags one clip covering every drop. This section drags just the selected box, as a clip covering only its bars (like a breakdown)");
     dragBox.onChange = [this]
     {
-        proc.dragSection = dragBox.getSelectedId() == 2;
-        setStatus (proc.dragSection ? "Drop drags now give just the selected section" : "Drop drags now give the whole song");
+        proc.dragMode = juce::jlimit (0, 2, dragBox.getSelectedId() - 1);
+        setStatus (proc.dragMode == 1 ? "Drop drags now give just the selected section"
+                 : proc.dragMode == 2 ? "Lane arrows now give the lane across the full song (drops and breakdowns)" : "Drop drags now give the whole song");
         refreshButtons();
     };
     addAndMakeVisible (dragLbl);
@@ -1199,8 +1203,9 @@ void BbEditor::resized()
     loopBtn.setBounds (x, y, 80, h); x += 86;
     underBtn.setBounds (x, y, 136, h); x += 142;
     syncBtn.setBounds (x, y, 186, h); x += 206;
-    dragAll.setBounds (x, y, 190, h); x += 196;
-    dragBreaks.setBounds (x, y, 190, h); x += 196;
+    dragAll.setBounds (x, y, 168, h); x += 172;
+    dragBreaks.setBounds (x, y, 146, h); x += 150;
+    dragFull.setBounds (x, y, 150, h); x += 156;
     lanesBtn.setBounds (W - 14 - 110, y, 110, h);
     status.setBounds (14, 816, W - 28 - 570, 36);
     dragLbl.setBounds (W - 14 - 560, 822, 100, 24);
@@ -1331,12 +1336,21 @@ void BbEditor::buildPanel()
     const int uid = idx >= 0 ? proc.song.boxes[(size_t) idx].uid : -1;
     const auto type = idx >= 0 ? proc.song.boxes[(size_t) idx].type : bb::BoxType::Empty;
     // the Screech Riser settings only show when its lane is IN in this box
-    bool srIn = false;
+    bool srIn = false, acidIn = false, stabIn = false;
     if (idx >= 0)
         for (int li = 0; li < (int) proc.song.dropLanes.size(); ++li)
-            if (proc.song.dropLanes[(size_t) li].role == bb::Role::ScreechRiser)
-                srIn = srIn || bb::isLaneIncluded (proc.song, idx, bb::isDropType (type) ? li : bb::kNumBreakLanes + li);
-    if (uid == builtFor && type == builtType && srIn == builtSr) return;
+        {
+            const auto rl = proc.song.dropLanes[(size_t) li].role;
+            const bool in = bb::isLaneIncluded (proc.song, idx, bb::isDropType (type) ? li : bb::kNumBreakLanes + li);
+            if (rl == bb::Role::ScreechRiser) srIn = srIn || in;
+            if (rl == bb::Role::Acid) acidIn = acidIn || in;
+            if (rl == bb::Role::Stab) stabIn = stabIn || in;
+        }
+    const bool sig = srIn || acidIn || stabIn;
+    const int shown = (srIn ? 1 : 0) | (acidIn ? 2 : 0) | (stabIn ? 4 : 0);
+    if (uid == builtFor && type == builtType && shown == builtShown) return;
+    builtShown = shown;
+    (void) sig;
     builtFor = uid;
     builtType = type;
     builtSr = srIn;
@@ -1364,6 +1378,8 @@ void BbEditor::buildPanel()
         for (auto& pd : bb::paramsFor (type))
         {
             if (pd.key.rfind ("sr", 0) == 0 && ! srIn) continue;
+            if (pd.key.rfind ("acid", 0) == 0 && ! acidIn) continue;
+            if (pd.key == "stabStyle" && ! stabIn) continue;
             Ctl c;
             c.key = pd.key;
             c.label = std::make_unique<juce::Label>();
@@ -1503,7 +1519,9 @@ void BbEditor::refreshButtons()
     syncBtn.setToggleState (proc.isSync(), juce::dontSendNotification);
     const int idx = proc.selectedIndex();
     dragAll.active = idx >= 0 && proc.song.boxes[(size_t) idx].type != bb::BoxType::Empty;
-    dragAll.text = idx >= 0 && bb::isDropType (proc.song.boxes[(size_t) idx].type) && ! proc.dragSection ? "DRAG ALL LANES (SONG)" : "DRAG ALL LANES (BOX)";
+    dragAll.text = idx >= 0 && bb::isDropType (proc.song.boxes[(size_t) idx].type) && proc.dragMode == 0 ? "ALL LANES (SONG)" : "ALL LANES (BOX)";
+    dragFull.active = ! proc.song.boxes.empty();
+    dragFull.repaint();
     bool anyBreak = false;
     for (auto& b : proc.song.boxes) anyBreak = anyBreak || bb::isBreak (b.type);
     dragBreaks.active = anyBreak;
@@ -1511,7 +1529,7 @@ void BbEditor::refreshButtons()
     dragBreaks.repaint();
     startBar.setValue (proc.song.songStartBar, juce::dontSendNotification);
     keepBox.setSelectedId (proc.keepAliveMode + 1, juce::dontSendNotification);
-    dragBox.setSelectedId (proc.dragSection ? 2 : 1, juce::dontSendNotification);
+    dragBox.setSelectedId (proc.dragMode + 1, juce::dontSendNotification);
     keyBox.setSelectedId (proc.song.key + 1, juce::dontSendNotification);
     scaleBox.setSelectedId (proc.song.scale + 1, juce::dontSendNotification);
     const bool showStart = proc.song.mode != bb::Mode::None;

@@ -136,7 +136,13 @@ void BbProcessor::rebuildEvents()
         int base = bb::kBaseNote, key;
         juce::String skey;
         bool keyed = false;
-        if (dropLane)
+        if (dropLane && n.lane == bb::kDropKickThin)
+        {
+            role = bb::Role::KickThin;
+            key = laneKeyBreak (bb::BK_KickThin);
+            skey = breakKey (bb::BK_KickThin);
+        }
+        else if (dropLane)
         {
             const auto& l = song.dropLanes[(size_t) n.lane];
             role = l.role;
@@ -687,6 +693,7 @@ juce::File BbProcessor::laneMidiForDrag (int lane)
 {
     const int idx = selectedIndex();
     if (idx < 0) return {};
+    if (dragMode == 2) return fullSongLaneMidiForDrag (lane);
     const auto& b = song.boxes[(size_t) idx];
     const auto opt = genOptions();
     std::vector<bb::Note> notes;
@@ -696,7 +703,7 @@ juce::File BbProcessor::laneMidiForDrag (int lane)
     {
         if (lane < 0 || lane >= (int) song.dropLanes.size()) return {};
         laneName = song.dropLanes[(size_t) lane].name;
-        if (dragSection)
+        if (dragMode == 1)
         {
             // just this box, as a clip covering only its bars (like a breakdown)
             for (auto& n : bb::generateBox (song, idx, opt)) if (n.lane == lane) notes.push_back (n);
@@ -734,7 +741,7 @@ juce::File BbProcessor::laneMidiForDrag (int lane)
     if (notes.empty()) { status = laneName + " has no notes here"; sendChangeMessage(); return {}; }
     auto f = writeMidi (name, { { laneName, notes } }, length, false);
     if (f.existsAsFile())
-        status = bb::isDropType (b.type) && ! dragSection ? "Drop " + laneName + " at bar " + juce::String (song.songStartBar) + " - it covers the whole song"
+        status = bb::isDropType (b.type) && dragMode != 1 ? "Drop " + laneName + " at bar " + juce::String (song.songStartBar) + " - it covers the whole song"
                                          : "Drop " + laneName + " at bar " + juce::String (song.songStartBar + b.start) + ", on your " + laneName + " track";
     sendChangeMessage();
     return f;
@@ -747,7 +754,7 @@ juce::File BbProcessor::allLanesMidiForDrag()
     const auto& b = song.boxes[(size_t) idx];
     const auto opt = genOptions();
     std::vector<std::pair<juce::String, std::vector<bb::Note>>> tracks;
-    if (bb::isDropType (b.type) && dragSection)
+    if (bb::isDropType (b.type) && dragMode == 1)
     {
         tracks = unifiedTracks (bb::generateBox (song, idx, opt), {});
         auto f = writeMidi (juce::String (bb::typeName (b.type)) + " bar" + juce::String (b.start + 1) + " AllLanes", tracks, b.len * 4.0, true);
@@ -771,6 +778,45 @@ juce::File BbProcessor::allLanesMidiForDrag()
              + " onto the same tracks";
     sendChangeMessage();
     return f;
+}
+
+juce::File BbProcessor::fullSongMidiForDrag()
+{
+    const auto opt = genOptions();
+    const auto tracks = unifiedTracks (bb::wholeSongDrops (song, opt), bb::wholeSongBreaks (song, opt));
+    auto f = writeMidi ("FullSong AllLanes", tracks, song.bars * 4.0, true);
+    status = "The full song: every box on " + juce::String ((int) tracks.size()) + " tracks (same order as everything else) - drop at bar "
+             + juce::String (song.songStartBar) + " onto the first of your tracks";
+    sendChangeMessage();
+    return f;
+}
+
+juce::File BbProcessor::fullSongLaneMidiForDrag (int lane)
+{
+    // the row's track: a drop lane's own track, or the track a breakdown lane lands on
+    const int idx = selectedIndex();
+    if (idx < 0) return {};
+    const auto& b = song.boxes[(size_t) idx];
+    juce::String want;
+    if (bb::isDropType (b.type)) { if (lane >= 0 && lane < (int) song.dropLanes.size()) want = song.dropLanes[(size_t) lane].name; }
+    else if (lane >= bb::kNumBreakLanes) { const int d = lane - bb::kNumBreakLanes; if (d < (int) song.dropLanes.size()) want = song.dropLanes[(size_t) d].name; }
+    else
+    {
+        const auto role = bb::breakLaneRole (lane);
+        want = bb::breakLaneName (lane);
+        for (auto& dl : song.dropLanes) if (dl.enabled && dl.role == (lane == bb::BK_Kick ? bb::Role::Kick : role)) { want = dl.name; break; }
+    }
+    const auto opt = genOptions();
+    const auto tracks = unifiedTracks (bb::wholeSongDrops (song, opt), bb::wholeSongBreaks (song, opt));
+    for (auto& t : tracks)
+        if (t.first == want)
+        {
+            auto f = writeMidi ("FullSong " + want, { t }, song.bars * 4.0, false);
+            status = "Drop " + want + " at bar " + juce::String (song.songStartBar) + " - it covers the full song (drops and breakdowns)";
+            sendChangeMessage();
+            return f;
+        }
+    return {};
 }
 
 juce::File BbProcessor::allBreaksMidiForDrag()
@@ -836,8 +882,16 @@ std::vector<std::pair<juce::String, std::vector<bb::Note>>> BbProcessor::unified
             breakToTrack[l] = (int) tracks.size();
             tracks.push_back ({ juce::String (bb::breakLaneName (l)), {} });
         }
-    for (auto& n : dropNotes)
+    for (auto n : dropNotes)
+    {
+        if (n.lane == bb::kDropKickThin)
+        {
+            // an outro's kick with the low end gone: the Kick Thin track
+            if (breakToTrack.count (bb::BK_KickThin)) tracks[(size_t) breakToTrack[bb::BK_KickThin]].second.push_back (n);
+            continue;
+        }
         if (dropToTrack.count (n.lane)) tracks[(size_t) dropToTrack[n.lane]].second.push_back (n);
+    }
     for (auto n : breakNotes)
     {
         if (n.lane >= bb::kNumBreakLanes)
@@ -931,7 +985,7 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     st.setProperty ("loop", looping.load(), nullptr);
     st.setProperty ("trackUnder", trackUnder.load(), nullptr);
     st.setProperty ("keepAlive", keepAliveMode, nullptr);
-    st.setProperty ("dragSection", dragSection, nullptr);
+    st.setProperty ("dragMode", dragMode, nullptr);
     juce::ValueTree boxes ("Boxes");
     for (auto& b : song.boxes)
     {
@@ -1129,7 +1183,7 @@ void BbProcessor::setStateInformation (const void* data, int size)
     looping = (bool) st.getProperty ("loop", true);
     trackUnder = (bool) st.getProperty ("trackUnder", false);
     keepAliveMode = juce::jlimit (0, 1, (int) st.getProperty ("keepAlive", 0));
-    dragSection = (bool) st.getProperty ("dragSection", false);
+    dragMode = st.hasProperty ("dragMode") ? juce::jlimit (0, 2, (int) st.getProperty ("dragMode")) : ((bool) st.getProperty ("dragSection", false) ? 1 : 0);
     {
         const juce::ScopedLock sl (sampleLock);
         laneSamples.clear();

@@ -65,11 +65,13 @@ public:
     juce::File laneMidiForDrag (int lane);                // breakdown box: that lane of the box; drop box: that lane for the whole song
     juce::File allLanesMidiForDrag();                     // every lane in one multi-track file (box, or whole song for drops)
     juce::File allBreaksMidiForDrag();                    // every breakdown in the song, one track per lane
+    juce::File fullSongMidiForDrag();                     // every box (drops, breakdowns, outro, mix check), one track per lane
+    juce::File fullSongLaneMidiForDrag (int lane);        // one lane's track across everything
     static juce::File woller();
     // Live skips MIDI tracks with no notes, which shifts every lane below. Empty lanes get a keep-alive so they always arrive:
     // 0 = a silent controller message (CC 20, does nothing), 1 = one tiny note (lowest key, velocity 1, 1 tick)
     int keepAliveMode = 0;
-    bool dragSection = false;   // drop boxes: false = whole song, true = just the selected box
+    int dragMode = 0;   // lane arrows on drop boxes: 0 = whole song (drops only), 1 = just the selected box, 2 = full song (everything)
 
     // ---- lane samples (key "brk:<lane>" or "drp:<uid>")
     bool loadLaneSample (const juce::String& key, const juce::File&, juce::String& error);

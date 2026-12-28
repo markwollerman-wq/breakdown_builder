@@ -205,6 +205,7 @@ private:
     int builtFor = -2;   // -2: nothing built yet (-1 means no box selected)
     bb::BoxType builtType = bb::BoxType::Empty;
     bool builtSr = false;   // the Screech Riser settings were shown
+    int builtShown = 0;     // which lane-dependent settings were shown (Screech Riser, Acid, Screech Stab)
     std::vector<std::unique_ptr<juce::TextButton>> emptyBtns;
 
     LaneGrid lanes;
@@ -213,7 +214,7 @@ private:
 
     // bottom
     juce::TextButton previewBtn { "PREVIEW BOX" }, loopBtn { "LOOP" }, underBtn { "TRACK UNDER" }, syncBtn { "PLAY WITH ABLETON" }, lanesBtn { "LANES" };
-    DragOut dragAll, dragBreaks;
+    DragOut dragAll, dragBreaks, dragFull;
     juce::Label keepLbl;
     juce::ComboBox keepBox;
     juce::Label dragLbl;

@@ -84,7 +84,36 @@ int main (int argc, char** argv)
         CHECK (! kickOnReturn, "follow mode leaves your kick returns alone");
         CHECK (song.boxes.back().type == BoxType::MixCheck && song.boxes.back().start == 148 && song.boxes.back().len == 8 && song.bars == 156,
                "mix check: 8 bars past the end of the track (bars 149-156)");
-        CHECK (generateBox (song, (int) song.boxes.size() - 2).empty() && song.boxes[song.boxes.size() - 2].type == BoxType::Outro, "learned outro is ignored");
+        {
+            // the learned outro is made now, in the style the track uses
+            const Box& ob = song.boxes[song.boxes.size() - 2];
+            const auto ov = generateBox (song, (int) song.boxes.size() - 2);
+            CHECK (ob.type == BoxType::Outro && ! ov.empty() && ob.geti ("oStyle") >= 1, "learned outro: made, style %d (%d notes, bars %d-%d)", ob.geti ("oStyle"), (int) ov.size(), ob.start + 1, ob.start + ob.len);
+        }
+        {
+            // learned parts (Restricted): no clap, open hat only in the middle drops, screech tension in the small minis,
+            // the fake drop at bars 33-38 (drop-out bar 36), no acid
+            auto uidOf = [&] (Role r) { for (auto& l : song.dropLanes) if (l.role == r) return l.uid; return -1; };
+            const Box& d9 = song.boxes[(size_t) song.boxAtBar (9)];
+            const Box& d41 = song.boxes[(size_t) song.boxAtBar (41)];
+            CHECK (d9.muted.count (uidOf (Role::Clap)) && d9.muted.count (uidOf (Role::Snare)), "learned: clap and snare muted (no clap on 2 and 4)");
+            CHECK (d9.muted.count (uidOf (Role::OpenHat)) && d41.include.count (uidOf (Role::OpenHat)) && d41.laneSets.count (uidOf (Role::OpenHat))
+                   && d41.laneSets.at (uidOf (Role::OpenHat)).rate == 2, "learned: open hat out in bars 9-15, IN on every off-beat in 41-47");
+            int tens = 0, minis = 0;
+            for (auto& bx : song.boxes) if (bx.type == BoxType::SmallMini) { ++minis; tens += bx.include.count (1000 + uidOf (Role::ScreechRiser)) ? 1 : 0; }
+            CHECK (tens >= 4, "learned: screech tension in %d of %d small minis", tens, minis);
+            const Box& f25 = song.boxes[(size_t) song.boxAtBar (25)];
+            CHECK (f25.include.count (1000 + uidOf (Role::ScreechRiser)) && f25.geti ("srAt") - 1 + f25.start + 1 == 33, "learned: the fake drop window starts at bar 33 (srAt %d)", f25.geti ("srAt"));
+            std::set<int> srBars;
+            const int fi = song.boxAtBar (25);
+            int srLane = -1;
+            for (size_t li = 0; li < song.dropLanes.size(); ++li) if (song.dropLanes[li].role == Role::ScreechRiser) srLane = kNumBreakLanes + (int) li;
+            for (auto& n : generateBox (song, fi)) if (n.lane == srLane) srBars.insert (f25.start + (int) (n.beat / 4.0) + 1);
+            CHECK (! srBars.empty() && *srBars.begin() == 33 && *srBars.rbegin() == 38, "learned fake drop: Screech Riser on bars 33-38, like the track");
+            bool acid = false;
+            for (auto& bx : song.boxes) acid = acid || bx.include.count (uidOf (Role::Acid)) || bx.include.count (1000 + uidOf (Role::Acid));
+            CHECK (! acid, "learned: no acid in Restricted");
+        }
         {
             // the mix check writes every enabled drop lane, the kick too, in every bar where its groove plays
             const int mc = (int) song.boxes.size() - 1;
@@ -413,6 +442,7 @@ int main (int argc, char** argv)
                 int oi = -1, ride = -1, hat = -1;
                 for (int i = 0; i < (int) so.boxes.size(); ++i) if (so.boxes[(size_t) i].type == BoxType::Outro) oi = i;
                 for (size_t i = 0; i < so.dropLanes.size(); ++i) { if (so.dropLanes[i].role == Role::Ride) ride = (int) i; if (so.dropLanes[i].role == Role::ClosedHat) hat = (int) i; }
+                so.boxes[(size_t) oi].set ("outroStyle", 2);   // Strip-down
                 setLaneIncluded (so, oi, ride, true);
                 const auto v = generateBox (so, oi);
                 const double lastBar = (so.boxes[(size_t) oi].len - 1) * 4.0;
@@ -848,6 +878,65 @@ int main (int argc, char** argv)
                 CHECK (dropRumble == bb1.len * 4, "drops: Rumble on every beat");
             }
             {
+                // Acid lane: Loop, Phrase, Line, Climb, Call & Response
+                Song ac = ls;
+                const int aD = laneIdx (Role::Acid), stD = laneIdx (Role::Stab);
+                int di = -1;
+                for (int i = 0; i + 1 < (int) ac.boxes.size(); ++i) if (ac.boxes[(size_t) i].type == BoxType::Drop && ac.boxes[(size_t) i].len >= 7) { di = i; break; }
+                Box& ab = ac.boxes[(size_t) di];
+                CHECK (countLane (generateBox (ac, di), aD) == 0, "Acid is off until ticked IN");
+                setLaneIncluded (ac, di, aD, true);
+                ab.set ("acidClimb", 0);
+                auto av = [&] { std::vector<Note> r; for (auto& n : generateBox (ac, di)) if (n.lane == aD) r.push_back (n); return r; };
+                auto v1 = av ();
+                CHECK (v1.size() == 1 && std::abs (v1[0].len - (ab.len * 4.0 - 0.05)) < 0.01 && v1[0].note == kBaseNote, "Loop: one long C3 note over the box");
+                ab.set ("acidStyle", 1);
+                auto v2 = av ();
+                CHECK ((int) v2.size() == (ab.len + 3) / 4, "Phrase: a note every 4 bars (%zu)", v2.size());
+                ab.set ("acidStyle", 2);
+                auto v3 = av ();
+                bool inKey = ! v3.empty();
+                for (auto& n : v3)
+                {
+                    const int iv = ((n.note - ac.dropLanes[(size_t) aD].note) % 12 + 12) % 12;
+                    bool ok = false;
+                    for (int st : scaleSteps (ac.scale)) ok = ok || st == iv;
+                    inKey = inKey && ok && std::abs (n.beat * 4.0 - std::round (n.beat * 4.0)) < 1e-6;
+                }
+                CHECK (inKey && (int) v3.size() > ab.len * 6, "Line: 16ths in the key (%zu notes)", v3.size());
+                ab.set ("acidStyle", 0); ab.set ("acidClimb", 1);
+                setLaneIncluded (ac, di, aD, true);
+                auto v4 = av ();
+                CHECK (v4.size() == 4 && v4.back().note == kBaseNote + 12, "Loop with Climb: the loop, then 3 bars stepping up to the octave");
+                ab.set ("acidClimb", 0); ab.set ("acidCR", 1);
+                std::set<int> acidB, stabB;
+                for (auto& n : generateBox (ac, di)) { if (n.lane == aD) for (int q = (int) (n.beat / 4.0); q * 4.0 < n.beat + n.len - 1e-6; ++q) acidB.insert (q); if (n.lane == stD) stabB.insert ((int) (n.beat / 4.0)); }
+                CHECK (acidB.count (0) && acidB.count (2) && ! acidB.count (3) && stabB.count (4), "Call & Response 4+4: acid bars 1-3, a gap, the screech answers from bar 5");
+            }
+            {
+                // outro styles on a scratch song
+                Song os;
+                os.mode = Mode::Scratch;
+                applyTemplate (os, "Hard techno track");
+                int oi = -1;
+                for (int i = 0; i < (int) os.boxes.size(); ++i) if (os.boxes[(size_t) i].type == BoxType::Outro) oi = i;
+                Box& ob = os.boxes[(size_t) oi];
+                auto lane = [&] (Role r) { for (size_t i = 0; i < os.dropLanes.size(); ++i) if (os.dropLanes[i].role == r) return (int) i; return -1; };
+                auto lastBar = [&] (int ln) { int m = -1; for (auto& n : generateBox (os, oi)) if (n.lane == ln) m = std::max (m, (int) (n.beat / 4.0)); return m; };
+                ob.set ("outroStyle", 1);
+                int bassEnd = 0, bassStart = 0, thin = 0;
+                for (auto& n : generateBox (os, oi))
+                {
+                    if (n.lane == lane (Role::Bass)) { if (n.beat < 4.0) bassStart = std::max (bassStart, n.vel); if ((int) (n.beat / 4.0) == ob.len - 2) bassEnd = std::max (bassEnd, n.vel); }
+                    thin += n.lane == kDropKickThin;
+                }
+                CHECK (bassEnd < bassStart && thin > 0 && lastBar (lane (Role::ClosedHat)) == ob.len - 1, "Low-cut fade: the bass fades, the kick goes thin, the hats play to the end");
+                ob.set ("outroStyle", 3);
+                CHECK (lastBar (lane (Role::Kick)) < ob.len / 2 && lastBar (lane (Role::ClosedHat)) == ob.len - 1, "Kick out, hats ride: the kick stops halfway, the hats carry on");
+                ob.set ("outroStyle", 4);
+                CHECK (lastBar (lane (Role::Kick)) == ob.len - 1 && lastBar (lane (Role::Bass)) == ob.len - 1, "Hard stop: everything to the end");
+            }
+            {
                 // clean MIDI: no two notes on one lane and pitch overlap or start within 1/48 beat, none shorter than a 64th unless the next hit is sooner
                 bool clean = true;
                 int checked = 0;
@@ -939,6 +1028,54 @@ int main (int argc, char** argv)
         CHECK (foundFiller, "the filler breakdown is found where it was written");
     }
 
+    if (argc > 4)
+    {
+        // Bounce Back - Acidus (MXGN): acid from bar 89 to about 152, then screech stabs
+        WavData w;
+        CHECK (readWav (argv[4], w), "read Bounce Back");
+        auto a = analyseTrack (w.mono, w.sr);
+        CHECK (a.acid.size() == 1 && std::abs (a.acid[0].first + 1 - 89) <= 3 && std::abs (a.acid[0].second + 1 - 152) <= 8,
+               "Bounce Back: acid detected at bars %d-%d (it plays 89-152)", a.acid.empty() ? -1 : a.acid[0].first + 1, a.acid.empty() ? -1 : a.acid[0].second + 1);
+        Song song;
+        song.mode = Mode::File;
+        songFromAnalysis (song, a);
+        int uAcid = -1, aL = -1;
+        for (size_t i2 = 0; i2 < song.dropLanes.size(); ++i2) if (song.dropLanes[i2].role == Role::Acid) { uAcid = song.dropLanes[i2].uid; aL = (int) i2; }
+        std::set<int> acidBars;
+        for (int i2 = 0; i2 < (int) song.boxes.size(); ++i2)
+        {
+            const Box& bx = song.boxes[(size_t) i2];
+            if (bx.type == BoxType::MixCheck) continue;
+            const int lane = isDropType (bx.type) ? aL : kNumBreakLanes + aL;
+            for (auto& n : generateBox (song, i2)) if (n.lane == lane) for (int q = (int) (n.beat / 4.0); q < (int) ((n.beat + n.len) / 4.0 - 1e-6) + 1; ++q) acidBars.insert (bx.start + q + 1);
+        }
+        CHECK (! acidBars.empty() && std::abs (*acidBars.begin() - 89) <= 3 && std::abs (*acidBars.rbegin() - 152) <= 8,
+               "Bounce Back: the Acid lane plays bars %d-%d", acidBars.empty() ? -1 : *acidBars.begin(), acidBars.empty() ? -1 : *acidBars.rbegin());
+        const Box& fl = song.boxes[(size_t) song.boxAtBar (150)];
+        int stabL = -1;
+        for (size_t i2 = 0; i2 < song.dropLanes.size(); ++i2) if (song.dropLanes[i2].role == Role::Stab) stabL = kNumBreakLanes + (int) i2;
+        int scat = 0, lastBarHits = 0;
+        for (auto& n : generateBox (song, song.boxAtBar (150))) if (n.lane == stabL) { ++scat; if ((int) (n.beat / 4.0) == fl.len - 1) ++lastBarHits; }
+        CHECK (fl.geti ("acidEnds") == 1 && scat > 4 && lastBarHits == 0, "Bounce Back: screech stabs scatter after the acid in the filler (%d), last bar empty", scat);
+        (void) uAcid;
+    }
+    if (argc > 5)
+    {
+        // Tunnel Vision - Restricted (Nik Sitz) outro: a low-cut fade
+        WavData w;
+        CHECK (readWav (argv[5], w), "read Tunnel Vision");
+        auto a = analyseTrack (w.mono, w.sr);
+        Song song;
+        song.mode = Mode::File;
+        songFromAnalysis (song, a);
+        int oi = -1;
+        for (int i2 = 0; i2 < (int) song.boxes.size(); ++i2) if (song.boxes[(size_t) i2].type == BoxType::Outro) oi = i2;
+        CHECK (oi >= 0 && song.boxes[(size_t) oi].geti ("oStyle") == 1, "Tunnel Vision: outro learned as a low-cut fade (style %d, bars %d-%d)",
+               oi >= 0 ? song.boxes[(size_t) oi].geti ("oStyle") : -1, oi >= 0 ? song.boxes[(size_t) oi].start + 1 : -1, oi >= 0 ? song.boxes[(size_t) oi].start + song.boxes[(size_t) oi].len : -1);
+        int thin = 0;
+        if (oi >= 0) for (auto& n : generateBox (song, oi)) thin += n.lane == kDropKickThin;
+        CHECK (thin > 0, "Tunnel Vision: the kick goes thin as the low end fades (%d)", thin);
+    }
     {
         // key detection: synthetic hard techno loops in all 24 keys (kick, off-beat bass on the root, a chord stab)
         const double sr = 44100;

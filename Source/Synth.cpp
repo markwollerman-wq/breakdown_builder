@@ -189,6 +189,28 @@ SampleRef cowbell (double sr)
     return s;
 }
 
+SampleRef acid (double sr)
+{
+    // a stand-in 303-ish note: a saw on G through a resonant low-pass that closes fast
+    const int n = (int) (sr * 0.22);
+    auto s = make (n);
+    double ph = 0.0, lp = 0.0, bp = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = i / sr;
+        ph += 98.0 / sr;
+        if (ph >= 1.0) ph -= 1.0;
+        const double saw = 2.0 * ph - 1.0;
+        const double fc = 300.0 + 2600.0 * std::exp (-t * 18.0), f = 2.0 * std::sin (kPi * fc / sr), q = 0.12;
+        lp += f * bp;
+        bp += f * (saw - lp - q * bp);
+        const double env = std::min (1.0, t / 0.002) * std::exp (-t * 7.0);
+        s->l[(size_t) i] = s->r[(size_t) i] = (float) (std::tanh (1.6 * lp) * env);
+    }
+    normalise (*s);
+    return s;
+}
+
 SampleRef rumble (double sr)
 {
     // a stand-in rumble: a low G thump with a long, dark, slightly distorted tail
@@ -307,6 +329,7 @@ void Sounds::build (double sampleRate, double bpm, double revCrashBeats)
     set (Role::Stab, stab (sr));
     set (Role::ScreechRiser, stab (sr));
     set (Role::Rumble, rumble (sr));
+    set (Role::Acid, acid (sr));
     set (Role::Riser, sweepSound (sr, (int) (sr * 4.0), true));
     set (Role::Downlifter, sweepSound (sr, (int) (sr * 2.0), false));
     // reverse crash: a crash played backwards, exactly revCrashBeats long so it ends on the drop

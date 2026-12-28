@@ -20,12 +20,34 @@ struct Analysis
     std::vector<float> barLowDb;    // low end per bar, relative to the loudest kicks
     std::vector<int> hits16;        // click hits on the 16th grid per bar (rolls, fills)
     std::vector<BoxGuess> boxes;    // the timeline
+    // per-bar measures of the other parts (learn the parts)
+    struct BarParts
+    {
+        float clap = 0;        // beats 2 & 4 louder than 1 & 3, 25-110 ms after the beat (dB)
+        float hatRing = 0;     // the open-hat ring on the "&" vs the other 16ths (dB)
+        int hatMask = 0;       // 16 bits: steps with a hat attack
+        float sub = -120;      // 30-90 Hz level (dB)
+        float subOn = -120, subAnd = -120, subEA = -120;   // on the beat / on the "&" / on the e and a
+        float click = -120;    // kick click level at the beats
+        float hat = -120;      // 8-15 kHz level
+        float total = -120;    // whole bar level
+        float tonePeak = -120; // the loudest pitched peak 400 Hz - 5 kHz (dB)
+        float tone = 0;        // how pitched it is (peak / median)
+        float gate16 = 1;      // how much 400-2500 Hz switches on and off between the 16ths (acid fills the gaps)
+        float centroid = 0;    // 200 Hz - 3 kHz centre
+        int noteChanges = 0;   // bass-register note changes between the kicks
+        float ladder = 0;      // sawtooth harmonic ladder strength
+    };
+    std::vector<BarParts> parts;
+    std::vector<std::pair<int, int>> acid;   // detected acid sections (bars, 0-based, inclusive)
     int key = -1;                   // detected from the low end of the drops: 0 = C .. 11 = B, -1 = not found
     int scale = 0;                  // 0 minor, 1 major
 };
 
 // the key from the low end (bass root) and the thirds above it; frames only from the given time ranges (seconds)
 void detectKey (const std::vector<float>& mono, double sr, const std::vector<std::pair<double, double>>& ranges, int& key, int& scale);
+// the other parts, bar by bar (fills A.parts and A.acid)
+void analyseParts (const std::vector<float>& mono, double sr, Analysis& A);
 
 // mono audio. knownBpm > 0 skips the tempo search (learning live from Ableton).
 Analysis analyseTrack (const std::vector<float>& mono, double sr, double knownBpm = 0.0);
@@ -35,4 +57,5 @@ Shape learnShape (const std::vector<float>& mono, double sr, double knownBpm, co
 
 // turns an analysis into a song (boxes, kick map, tempo)
 void songFromAnalysis (Song&, const Analysis&);
+void applyLearnedParts (Song&, const Analysis&);   // sets each box up from what was heard (called by songFromAnalysis)
 } // namespace bb
