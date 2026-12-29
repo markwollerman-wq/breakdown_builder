@@ -105,10 +105,22 @@ When the plugin learns a track it sets every box up to match it - automatically;
   - **Kicks beat by beat:** full kicks where the track has them, Kick Thin on thin bars, nothing where its kick is silent (the plugin's own kick builds only where your track has them). Round trip on Restricted: the learned kicks played back match the track on 98.5% of beats (99.7% in the breakdowns).
   - **Snare rolls and builds:** the track's hits in dense bars (6+ hits); elsewhere the snare stays generated (scattered hits in a full mix aren't reliable yet).
   - **Hats and open hats** as heard, and the **pauses** (the drums rest where the track's drums rest).
-  - Sweeps, screech hits and crashes stay generated for now.
+  - **Claps** wherever the track has them (on every beat, on 2 and 4, fills), **toms** on the e, & and a, **thin kicks** in bars heard as "no kick" (quiet low kicks on every beat), **hardcore stabs** as stabs (not kicks), and the **riser** where the track's riser climbs (2+ bars).
+  - **The screech riser's own notes** where the screech is known to play (a learned Screech Riser window, or where it takes over from the acid): exact pitches (a climbing screech runs through every semitone, so no key snapping), its rhythm, re-triggered where it pulses. Where it isn't heard clearly, the generated screech stays.
+  - Tested hit by hit against the producer's own MIDI for Bounce Back (Tools/answers): bars 37-40 kick thin 12/14, toms 35/36, claps 13/15, snare 14/20, stabs 6/6; screech riser 153-160 95/103 16ths found, 76% at the right pitch.
+  - Sweeps, crashes and screech hits outside those places stay generated for now.
 - **Screech:** tension in the small minis where the track has a screech; the fake drop (Screech Riser) lined up with your kick returns inside the breakdown, keeping their kicks, with the drop-out where your kicks stop (or a drop-out bar heard in the audio when there are no kicks).
 - **Acid:** the Acid lane IN where the acid plays (from the bar it starts to the bar it ends). The detector compares each bar with the track's own drops (filled 16ths, changing notes, a sawtooth harmonic ladder); because it loses the acid while it climbs out, an acid that ends near a breakdown carries 4 bars into it and hands over to screech stabs. Tested on Bounce Back (acid 89-152 found as 88-152) and Restricted (no acid, none found); check it on your tracks.
 - **Outro:** its type (Low-cut fade, Strip-down, Kick out with hats riding, Hard stop), where the kick stops and where the low end fades. A fading tail of the last drop moves into the outro.
+
+## REPAIR
+
+The **REPAIR** button (top right of the lane panel, on breakdowns and drops) makes each lane's groove solid when the copying missed something or the engine played a stray hit:
+- **Fill Gaps** (click): the bars of each 8-bar phrase vote on every 32nd step. A step most of them play but one bar missed is **filled in** (its velocity following the lane's build); a lone hit no other bar plays is **taken out** (several odd hits together are a fill and stay). Phrase-end bars (every 4th bar, the last bar) keep their fills. Across lanes: no closed hat on the open hat's step, no kick on a hardcore stab.
+- **Straighten** (right-click): every bar plays the phrase's main pattern (fills kept).
+- **Highlighted:** filled-in hits are drawn **outlined**, taken-out hits show **faint** where they were.
+- **UNDO REPAIR** (the button again, right-click → Undo, or Cmd+Z). Locked, muted and your-own-pattern lanes aren't touched. Saved with the set.
+- On Bounce Back's breakdown REPAIR took the toms to 36/36 and the snare from 14 to 18 of 20 hits.
 
 ## Your own patterns
 
@@ -213,6 +225,7 @@ Plugin tests: add `-DBB_BUILD_TESTS=ON`, then run `BbTest out full_track.wav [8b
 
 ## Versions
 
+- **v1.8.0:** Breakdown copying hears more: claps anywhere, toms, thin kicks under "no kick" bars, hardcore stabs (no more fake kicks), the riser, and the screech riser's notes (exact pitches, rhythm). REPAIR button (Fill Gaps / Straighten, outlined and faint highlights, undo). Answer-key tests against the producer's MIDI.
 - **v1.7.2:** New Vocal Chop lane above Vocal (empty for now). 32 tracks.
 - **v1.7.1:** Your own patterns: drag a MIDI file onto a lane and it plays wherever that lane plays (fills kept, partly played bars respected), in this box, all drops, all breakdowns or both. Pattern Humanise (Off / Velocity / Velocity + Timing, smart default). USR marker, pattern library.
 - **v1.7.0:** Learned breakdowns replicate the track: kicks beat by beat in every breakdown-type box (intros too), snare rolls and builds, hats, open hats and pauses (Replicate Track switch); round-trip check of the kicks. Vocal lane (Section / Shots / Fill), placed automatically on learned tracks. Box settings go to four columns when there are many. 31 tracks.

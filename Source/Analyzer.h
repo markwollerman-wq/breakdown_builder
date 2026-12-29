@@ -47,6 +47,15 @@ struct Analysis
     std::vector<BarParts> parts;
     std::vector<std::pair<int, int>> acid;   // detected acid sections (bars, 0-based, inclusive)
     std::vector<bool> vocalBar;              // per bar: a vocal (filled in by applyLearnedParts, which knows the boxes)
+    // hits transcribed from the full mix (for replicating breakdowns): beats from the start of bar 1
+    struct Hit { int part; double beat; int vel; double len; int note; };   // part: HitPart
+    std::vector<Hit> hits;
+    std::vector<std::pair<int, int>> risers;  // bars (0-based, inclusive) where a riser climbs
+    double hitOffset = 0;                     // where the hits' attacks sit against the beat grid (beats)
+    // the screech band every 16th: its pitch (MIDI, -1 none), how clearly pitched, level (dB), a new attack
+    std::vector<int> scrPitch;
+    std::vector<float> scrProm, scrLvl;
+    std::vector<bool> scrAttack;
     int key = -1;                   // detected from the low end of the drops: 0 = C .. 11 = B, -1 = not found
     int scale = 0;                  // 0 minor, 1 major
 };

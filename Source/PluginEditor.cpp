@@ -581,9 +581,69 @@ void LaneGrid::rebuild()
     refreshNotes();
 }
 
+LaneGrid::LaneGrid (BbEditor& e, BbProcessor& p) : ed (e), proc (p)
+{
+    repairBtn.setTooltip ("REPAIR this box's groove: fills in hits a lane's pattern says are missing and takes out stray hits (phrase-end fills stay). "
+                          "Added hits are outlined, taken-out hits show faint. Click again to undo; right-click for Straighten");
+    repairBtn.setClickingTogglesState (false);
+    repairBtn.onClick = [this]
+    {
+        if (boxIndex < 0 || boxIndex >= (int) proc.song.boxes.size()) return;
+        repair (proc.song.boxes[(size_t) boxIndex].repMode != 0 ? 0 : 1);
+    };
+    repairBtn.onRightClick = [this]
+    {
+        if (boxIndex < 0 || boxIndex >= (int) proc.song.boxes.size()) return;
+        const int m = proc.song.boxes[(size_t) boxIndex].repMode;
+        juce::PopupMenu menu;
+        menu.addSectionHeader ("REPAIR this box");
+        menu.addItem (1, "Fill Gaps (misses filled in, strays out, fills kept)", true, m == 1);
+        menu.addItem (2, "Straighten (every bar plays the main pattern, fills kept)", true, m == 2);
+        menu.addItem (3, "Undo repair", m != 0);
+        juce::Component::SafePointer<LaneGrid> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&repairBtn), [safe] (int r) { if (safe != nullptr && r >= 1 && r <= 3) safe->repair (r == 3 ? 0 : r); });
+    };
+    addChildComponent (repairBtn);
+}
+
+void LaneGrid::repair (int mode)
+{
+    if (boxIndex < 0 || boxIndex >= (int) proc.song.boxes.size()) return;
+    if (mode == 0)
+    {
+        bb::undoRepair (proc.song, boxIndex);
+        ed.setStatus ("Repair undone: the box plays as before");
+    }
+    else
+    {
+        bb::repairBox (proc.song, boxIndex, mode == 2);
+        const auto& b = proc.song.boxes[(size_t) boxIndex];
+        if (b.repAdd.empty() && b.repDel.empty())
+        {
+            bb::undoRepair (proc.song, boxIndex);
+            ed.setStatus ("REPAIR: nothing to fix, every lane already holds its groove (or has too few bars to tell)");
+        }
+        else
+            ed.setStatus (juce::String (mode == 2 ? "STRAIGHTEN: " : "REPAIR: ") + juce::String ((int) b.repAdd.size()) + " hits filled in (outlined), " + juce::String ((int) b.repDel.size())
+                          + " taken out (faint). Click UNDO REPAIR to go back; locked, muted and your own pattern lanes are left alone");
+    }
+    ed.edited();
+}
+
 void LaneGrid::refreshNotes()
 {
     notes = boxIndex >= 0 ? proc.boxNotes (boxIndex) : std::vector<bb::Note>();
+    {
+        const bool ok = boxIndex >= 0 && boxIndex < (int) proc.song.boxes.size() && ! rows.empty()
+                        && proc.song.boxes[(size_t) boxIndex].type != bb::BoxType::MixCheck && proc.song.boxes[(size_t) boxIndex].type != bb::BoxType::Empty;
+        repairBtn.setVisible (ok);
+        if (ok)
+        {
+            const int m = proc.song.boxes[(size_t) boxIndex].repMode;
+            repairBtn.setButtonText (m != 0 ? "UNDO REPAIR" : "REPAIR");
+            repairBtn.setToggleState (m != 0, juce::dontSendNotification);
+        }
+    }
     for (auto& r : rows)
     {
         r.mute->setToggleState (bb::isLaneMuted (proc.song, boxIndex, r.lane), juce::dontSendNotification);
@@ -627,6 +687,7 @@ int LaneGrid::rowAt (int y) const
 
 void LaneGrid::resized()
 {
+    repairBtn.setBounds (getWidth() - 118, 1, 110, headerH - 2);
     for (int i = 0; i < (int) rows.size(); ++i)
     {
         auto r = rowBounds (i);
@@ -659,7 +720,7 @@ void LaneGrid::paint (juce::Graphics& g)
     const juce::String head = proc.dragMode == 2 ? juce::String ("LANES  -  FULL SONG: each lane drags across everything (drops and breakdowns), drop it at bar " + juce::String (proc.song.songStartBar)) : dropBox ? (proc.dragMode == 1 ? "DROP LANES  -  THIS SECTION: drag into Ableton at bar " + juce::String (proc.song.songStartBar + b.start) + ", onto the same tracks"
                                                           : "DROP LANES  -  each lane drags as ONE clip for the whole song (drops only), drop it at bar " + juce::String (proc.song.songStartBar))
                                       : "BREAKDOWN LANES  -  drag into Ableton at bar " + juce::String (proc.song.songStartBar + b.start) + ", onto the same tracks as the drops";
-    g.drawText (head, juce::Rectangle<int> (10, 2, getWidth() - 20, headerH - 2), juce::Justification::centredLeft);
+    g.drawText (head, juce::Rectangle<int> (10, 2, getWidth() - 140, headerH - 2), juce::Justification::centredLeft);
     const int nx = nameW + 8, nw = getWidth() - nx - 8;
     const double total = b.len * 4.0 + (bb::isBreak (b.type) ? 1.0 : 0.0);
     auto bx = [&] (double beat) { return (float) nx + (float) (beat / total) * (float) nw; };
@@ -701,9 +762,27 @@ void LaneGrid::paint (juce::Graphics& g)
         {
             if (n.lane != row.lane) continue;
             const float x = bx (n.beat), w = juce::jmax (2.0f, bx (n.beat + n.len) - x - 1.0f);
+            const juce::Rectangle<float> nr (x, (float) r.getY() + 3.0f, w, (float) r.getHeight() - 6.0f);
+            const bool added = b.repMode != 0 && std::any_of (b.repAdd.begin(), b.repAdd.end(), [&] (const bb::Note& a) { return a.lane == n.lane && std::abs (a.beat - n.beat) < 1e-3; });
+            if (added)
+            {
+                // filled in by REPAIR: hollow
+                g.setColour (juce::Colours::white.withAlpha (0.9f));
+                g.drawRect (nr.expanded (0.5f), 1.2f);
+                continue;
+            }
             g.setColour ((muted ? grey : red).withAlpha (0.35f + 0.65f * (float) n.vel / 127.0f));
-            g.fillRect (juce::Rectangle<float> (x, (float) r.getY() + 3.0f, w, (float) r.getHeight() - 6.0f));
+            g.fillRect (nr);
         }
+        if (b.repMode != 0)
+            for (auto& d : b.repDel)
+            {
+                // taken out by REPAIR: a faint ghost where it was
+                if (d.lane != row.lane) continue;
+                const float x = bx (d.beat), w = juce::jmax (2.0f, bx (d.beat + d.len) - x - 1.0f);
+                g.setColour (grey.withAlpha (0.28f));
+                g.fillRect (juce::Rectangle<float> (x, (float) r.getY() + 3.0f, w, (float) r.getHeight() - 6.0f));
+            }
     }
     // bar numbers
     g.setColour (grey);
@@ -1439,6 +1518,11 @@ void BbEditor::deleteSelected()
 bool BbEditor::keyPressed (const juce::KeyPress& k)
 {
     if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { deleteSelected(); return true; }
+    if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0))
+    {
+        const int i = proc.selectedIndex();
+        if (i >= 0 && proc.song.boxes[(size_t) i].repMode != 0) { bb::undoRepair (proc.song, i); setStatus ("Repair undone"); edited(); return true; }
+    }
     return false;
 }
 

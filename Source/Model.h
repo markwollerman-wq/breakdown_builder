@@ -137,6 +137,9 @@ struct Box
     std::map<int, std::vector<Note>> locked;   // lanes locked: their notes are kept as they are
     std::map<int, LaneSet> laneSets;   // lane panel settings (drop lanes by uid, breakdown lanes by index)
     std::map<int, int> userPat;        // your own pattern on a lane (key as laneSets) -> index in Song::patterns
+    // REPAIR: hits added and taken out (lane = the row in this box), on top of what the box plays; empty = not repaired
+    std::vector<Note> repAdd, repDel;
+    int repMode = 0;                   // 0 not repaired, 1 fill gaps, 2 straighten
 
     double get (const std::string& key) const;
     int geti (const std::string& key) const { return (int) std::lround (get (key)); }
@@ -174,8 +177,13 @@ struct Song
         bool riser = false;   // a sweep / riser
         bool gap = false;     // the drums pause
         bool vocal = false;   // a vocal
+        bool thin = false;    // quiet low kicks on every beat (a bar heard as no kick)
     };
     std::vector<LearnedBar> learned;
+    // learned: single hits transcribed from the track (claps, snares, toms, hardcore stabs, the screech riser's notes)
+    enum HitPart : uint8_t { HitClap = 0, HitSnare, HitTom, HitStab, HitScreech, HitParts };
+    struct LearnedHit { uint8_t part = 0; float beat = 0; uint8_t vel = 100; float len = 0.25f; uint8_t note = 60; };   // beat: from the start of the song
+    std::vector<LearnedHit> learnedHits;
     // your own patterns, loaded from MIDI files (kept with the set)
     struct UserPattern
     {

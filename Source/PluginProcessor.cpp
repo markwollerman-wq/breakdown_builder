@@ -983,8 +983,15 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
         juce::String lb;
         for (auto& L : song.learned)
             lb << juce::String::toHexString ((int) L.snare).paddedLeft ('0', 4) << juce::String::toHexString ((int) L.hat).paddedLeft ('0', 4)
-               << juce::String::toHexString ((L.open ? 1 : 0) | (L.riser ? 2 : 0) | (L.gap ? 4 : 0) | (L.vocal ? 8 : 0));
+               << juce::String::toHexString ((L.open ? 1 : 0) | (L.riser ? 2 : 0) | (L.gap ? 4 : 0) | (L.vocal ? 8 : 0))
+               << juce::String::toHexString (L.thin ? 1 : 0);
         st.setProperty ("learnedBars", lb, nullptr);
+        st.setProperty ("learnedBarsW", 10, nullptr);
+        // the hits transcribed from the track: part, beat, velocity, length, note
+        juce::String lh;
+        for (auto& h : song.learnedHits)
+            lh << (int) h.part << ',' << juce::String (h.beat, 4) << ',' << (int) h.vel << ',' << juce::String (h.len, 3) << ',' << (int) h.note << ';';
+        st.setProperty ("learnedHits", lh, nullptr);
     }
     st.setProperty ("nextUid", song.nextUid, nullptr);
     st.setProperty ("selected", selectedUid, nullptr);
@@ -1027,6 +1034,16 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
             lk.setProperty ("key", kv.first, nullptr);
             lk.setProperty ("notes", notesToString (kv.second), nullptr);
             x.appendChild (lk, nullptr);
+        }
+        if (b.repMode != 0)
+        {
+            // REPAIR: the hits added and taken out (lane:beat:len:note:vel)
+            auto enc = [] (const std::vector<bb::Note>& v) { juce::String s; for (auto& n : v) s << n.lane << ":" << juce::String (n.beat, 4) << ":" << juce::String (n.len, 4) << ":" << n.note << ":" << n.vel << ";"; return s; };
+            juce::ValueTree rp ("Repair");
+            rp.setProperty ("mode", b.repMode, nullptr);
+            rp.setProperty ("add", enc (b.repAdd), nullptr);
+            rp.setProperty ("del", enc (b.repDel), nullptr);
+            x.appendChild (rp, nullptr);
         }
         for (auto& kv : b.userPat)
         {
@@ -1135,14 +1152,26 @@ void BbProcessor::setStateInformation (const void* data, int size)
     s.kickBeats = st.getProperty ("kickBeats").toString().toStdString();
     {
         const auto lb = st.getProperty ("learnedBars").toString();
-        for (int i = 0; i + 9 <= lb.length(); i += 9)
+        const int w = (int) st.getProperty ("learnedBarsW", 9) == 10 ? 10 : 9;   // sets from before v1.8 have no Kick Thin flag
+        for (int i = 0; i + w <= lb.length(); i += w)
         {
             bb::Song::LearnedBar L;
             L.snare = (uint16_t) lb.substring (i, i + 4).getHexValue32();
             L.hat = (uint16_t) lb.substring (i + 4, i + 8).getHexValue32();
             const int f = lb.substring (i + 8, i + 9).getHexValue32();
             L.open = f & 1; L.riser = f & 2; L.gap = f & 4; L.vocal = f & 8;
+            if (w == 10) L.thin = lb.substring (i + 9, i + 10).getHexValue32() & 1;
             s.learned.push_back (L);
+        }
+        for (auto& tok : juce::StringArray::fromTokens (st.getProperty ("learnedHits").toString(), ";", ""))
+        {
+            const auto f = juce::StringArray::fromTokens (tok, ",", "");
+            if (f.size() < 5) continue;
+            bb::Song::LearnedHit h;
+            h.part = (uint8_t) juce::jlimit (0, (int) bb::Song::HitParts - 1, f[0].getIntValue());
+            h.beat = f[1].getFloatValue(); h.vel = (uint8_t) juce::jlimit (1, 127, f[2].getIntValue());
+            h.len = f[3].getFloatValue(); h.note = (uint8_t) juce::jlimit (0, 127, f[4].getIntValue());
+            s.learnedHits.push_back (h);
         }
     }
     s.nextUid = st.getProperty ("nextUid", 1);
@@ -1172,6 +1201,25 @@ void BbProcessor::setStateInformation (const void* data, int size)
             {
                 const int key = lk.getProperty ("key");
                 b.locked[key] = notesFromString (lk.getProperty ("notes").toString(), key);
+            }
+            else if (lk.hasType ("Repair"))
+            {
+                auto dec = [] (const juce::String& str)
+                {
+                    std::vector<bb::Note> v;
+                    for (auto& tok : juce::StringArray::fromTokens (str, ";", ""))
+                    {
+                        auto p = juce::StringArray::fromTokens (tok, ":", "");
+                        if (p.size() < 5) continue;
+                        bb::Note n;
+                        n.lane = p[0].getIntValue(); n.beat = p[1].getDoubleValue(); n.len = p[2].getDoubleValue(); n.note = p[3].getIntValue(); n.vel = p[4].getIntValue();
+                        v.push_back (n);
+                    }
+                    return v;
+                };
+                b.repMode = juce::jlimit (0, 2, (int) lk.getProperty ("mode", 0));
+                b.repAdd = dec (lk.getProperty ("add").toString());
+                b.repDel = dec (lk.getProperty ("del").toString());
             }
             else if (lk.hasType ("UserPat"))
                 b.userPat[(int) lk.getProperty ("key")] = (int) lk.getProperty ("pat");

@@ -3,6 +3,9 @@
 #include <cmath>
 #include <numeric>
 #include <complex>
+#include <cstdio>
+#include <cstdlib>
+#include <set>
 
 namespace bb
 {
@@ -246,6 +249,7 @@ std::string barClasses (const BeatData& d, bool withBroken = false)
 }
 } // namespace
 
+void transcribeHits (const std::vector<float>& mono, double sr, Analysis& A);
 Analysis analyseTrack (const std::vector<float>& mono, double sr, double knownBpm)
 {
     Analysis A;
@@ -344,6 +348,7 @@ Analysis analyseTrack (const std::vector<float>& mono, double sr, double knownBp
         if (ranges.empty()) ranges.push_back ({ 0.0, (double) mono.size() / sr });
         detectKey (mono, sr, ranges, A.key, A.scale);
         analyseParts (mono, sr, A);
+        transcribeHits (mono, sr, A);
     }
     return A;
 }
@@ -630,6 +635,12 @@ void applyLearnedParts (Song& song, const Analysis& a)
             bool fullKick = false;
             for (int j = 0; j < 4; ++j) { const size_t q = (size_t) (b * 4 + j); fullKick = fullKick || (q < a.beatCodes.size() && a.beatCodes[q] == 2); }
             L.gap = ! fullKick && P.sub < refSub - 12.0 && P.hat < refHat - 8.0;
+            // quiet low kicks: a low hit on every beat, clearly louder on the beat than between them
+            {
+                int ones = 0;
+                for (int j = 0; j < 4; ++j) { const size_t q = (size_t) (b * 4 + j); ones += q < a.beatCodes.size() && a.beatCodes[q] == 1; }   // all thin (a full one: the kick is leaving)
+                L.thin = b < (int) a.kickMap.size() && a.kickMap[(size_t) b] == '.' && ones == 4 && P.subOn >= P.subAnd + 3.0f && P.subOn >= P.subEA + 3.0f;
+            }
             // the voice: clearly pitched, the pitch moving, the spectrum changing syllable by syllable
             const bool voice = P.f0conf >= 0.45f && P.vocFlux >= 0.68f && P.f0move >= 0.7f;
             // the gap rule: the drums pause and something voice-like fills the space
@@ -666,6 +677,26 @@ void applyLearnedParts (Song& song, const Analysis& a)
                 b = e + 1;
             }
     }
+    // ---- single hits for replicating breakdowns: claps, snares, toms, hardcore stabs (and the risers' bars)
+    song.learnedHits.clear();
+    for (auto& h : a.hits)
+    {
+        Song::LearnedHit x;
+        x.part = (uint8_t) h.part; x.beat = (float) h.beat; x.vel = (uint8_t) std::clamp (h.vel, 1, 127); x.len = (float) h.len; x.note = (uint8_t) std::clamp (h.note, 0, 127);
+        song.learnedHits.push_back (x);
+    }
+    for (auto& r : a.risers)
+        for (int x = r.first; x <= r.second && x < (int) song.learned.size(); ++x) song.learned[(size_t) x].riser = true;
+    if (const int uStab = uidOf (Role::HardcoreStab); uStab > 0)
+        for (auto& b : song.boxes)
+        {
+            if (! isBreak (b.type)) continue;
+            bool heard = false;
+            for (auto& h : a.hits) if (h.part == Song::HitStab && h.beat >= b.start * 4.0 - 1e-3 && h.beat < (b.start + b.len) * 4.0 - 1e-3) { heard = true; break; }
+            if (! heard) continue;
+            b.include.insert (1000 + uStab);
+            b.notIncluded.erase (1000 + uStab);
+        }
     // acid sections: the Acid lane IN where they play (from the bar they start, to the bar they end). The detector
     // loses the acid while it climbs out, so an acid that ends near a box edge with a breakdown next carries on 4 bars
     // into the breakdown and hands over to screech stabs there
@@ -694,6 +725,81 @@ void applyLearnedParts (Song& song, const Analysis& a)
                     if (isBreak (b.type) && e - sec.second >= 3) b.set ("acidEnds", 1);   // screech stabs take over
                 }
             }
+    // ---- the screech riser's notes, where the screech is known to play: a learned Screech Riser window, and where
+    // the screech takes over from the acid. Exact pitches (a climbing screech runs through every semitone)
+    const int uSr2 = uidOf (Role::ScreechRiser);
+    const int steps = (int) a.scrPitch.size();
+    if (uSr2 > 0 && steps > 0 && a.scrProm.size() == (size_t) steps && a.scrLvl.size() == (size_t) steps)
+        for (auto& b : song.boxes)
+        {
+            if (! isBreak (b.type)) continue;
+            int r0 = -1, r1 = -1;
+            if (b.geti ("acidEnds") == 1 && b.geti ("acidLen") > 0) { r0 = b.start + b.geti ("acidLen"); r1 = b.start + b.len; }
+            else if (b.include.count (1000 + uSr2) && b.geti ("srAt") > 0)
+            {
+                r0 = b.start + b.geti ("srAt") - 1;
+                r1 = std::min (b.start + b.len, r0 + 2 + 2 * std::clamp (b.geti ("srLen"), 0, 3));
+            }
+            r1 = std::min (r1, steps / 16);
+            if (r0 < 0 || r1 - r0 < 2) continue;
+            std::vector<double> lv;
+            for (int s = r0 * 16; s < r1 * 16; ++s) lv.push_back (a.scrLvl[(size_t) s]);
+            const double ref = percentile (lv, 0.9);
+            const double promMin = 1.0, lvlMin = 8.0;   // clearly enough pitched, near the screech's level
+            std::vector<int> p ((size_t) (r1 - r0) * 16, -1);
+            for (int s = r0 * 16; s < r1 * 16; ++s)
+                if (a.scrPitch[(size_t) s] >= 0 && a.scrProm[(size_t) s] >= promMin && a.scrLvl[(size_t) s] >= ref - lvlMin
+                    && ! (s / 16 < (int) song.learned.size() && song.learned[(size_t) (s / 16)].vocal))   // a vocal there: not the screech
+                    p[(size_t) (s - r0 * 16)] = a.scrPitch[(size_t) s];
+            // octave slips: a note an octave off its neighbour takes the neighbour's octave
+            for (size_t s = 1; s < p.size(); ++s)
+            {
+                if (p[s] < 0) continue;
+                const int nbp = p[s - 1] >= 0 ? p[s - 1] : (s + 1 < p.size() ? p[s + 1] : -1);
+                if (nbp >= 0 && std::abs (p[s] - nbp - 12) <= 1) p[s] -= 12;
+                else if (nbp >= 0 && std::abs (nbp - p[s] - 12) <= 1) p[s] += 12;
+            }
+            // a lone note far from both neighbours (more than 7 semitones) is something else
+            {
+                auto q = p;
+                for (size_t s = 0; s < p.size(); ++s)
+                {
+                    if (p[s] < 0) continue;
+                    int l = -1, r = -1;
+                    for (size_t k = s; k-- > 0;) if (p[k] >= 0) { l = p[k]; break; }
+                    for (size_t k = s + 1; k < p.size(); ++k) if (p[k] >= 0) { r = p[k]; break; }
+                    const bool farL = l < 0 || std::abs (p[s] - l) > 7, farR = r < 0 || std::abs (p[s] - r) > 7;
+                    if (farL && farR) q[s] = -1;
+                }
+                p = q;
+            }
+            int pitched = 0;
+            for (int v : p) pitched += v >= 0;
+            // a screech line moves smoothly (holds, steps, climbs); a jumble of notes is the mix, not the screech
+            int pairs = 0, smooth = 0;
+            for (size_t s2 = 1; s2 < p.size(); ++s2)
+                if (p[s2] >= 0 && p[s2 - 1] >= 0) { ++pairs; smooth += std::abs (p[s2] - p[s2 - 1]) <= 2; }
+            if (pitched < (int) p.size() * 3 / 10 || pairs == 0 || smooth < pairs * 7 / 10) continue;   // not clear enough: the generated screech stays
+            b.include.insert (1000 + uSr2);
+            b.set ("srTrans", 1);
+            for (size_t s = 0; s < p.size(); ++s)
+            {
+                if (p[s] < 0) continue;
+                const int gs = r0 * 16 + (int) s;
+                const double beat = gs * 0.25;
+                auto& H = song.learnedHits;
+                const bool cont = s > 0 && p[s - 1] == p[s] && ! a.scrAttack[(size_t) gs] && ! H.empty() && H.back().part == Song::HitScreech
+                                  && std::abs (H.back().beat + H.back().len - beat) < 1e-3;
+                if (cont) H.back().len += 0.25f;
+                else
+                {
+                    Song::LearnedHit x;
+                    x.part = Song::HitScreech; x.beat = (float) beat; x.vel = 110; x.len = 0.25f; x.note = (uint8_t) std::clamp (p[s], 0, 127);
+                    H.push_back (x);
+                }
+            }
+        }
+    std::sort (song.learnedHits.begin(), song.learnedHits.end(), [] (const Song::LearnedHit& x, const Song::LearnedHit& y) { return x.beat < y.beat || (! (y.beat < x.beat) && x.part < y.part); });
 }
 // ---------------------------------------------------------------- learn the parts
 static void fft (std::vector<std::complex<double>>& a)
@@ -961,5 +1067,317 @@ void analyseParts (const std::vector<float>& mono, double sr, Analysis& A)
     }
 }
 
-} // namespace bb
 
+
+// ---------------------------------------------------------------- transcribe single hits (for replicating breakdowns)
+namespace
+{
+// level in dB every millisecond (RMS over 5 ms)
+std::vector<float> msEnvelope (const std::vector<float>& y, double sr)
+{
+    const double per = sr / 1000.0;
+    const int n = (int) ((double) y.size() / per);
+    std::vector<double> blk ((size_t) std::max (n, 0), 0.0);
+    for (int m = 0; m < n; ++m)
+    {
+        const long a = (long) (m * per), b = std::min ((long) y.size(), (long) ((m + 1) * per));
+        double s = 0;
+        for (long i = a; i < b; ++i) s += (double) y[(size_t) i] * y[(size_t) i];
+        blk[(size_t) m] = s / (double) std::max (1, (int) (b - a));
+    }
+    std::vector<float> e ((size_t) std::max (n, 0));
+    for (int m = 0; m < n; ++m)
+    {
+        double s = 0; int c = 0;
+        for (int k = m - 2; k <= m + 2; ++k) if (k >= 0 && k < n) { s += blk[(size_t) k]; ++c; }
+        e[(size_t) m] = (float) (10.0 * std::log10 (s / std::max (c, 1) + 1e-12));
+    }
+    return e;
+}
+
+struct Onset { double t; float pk, rise, tail; };   // t: seconds where the attack starts; tail: level 60 ms on vs the peak
+
+std::vector<Onset> findOnsets (const std::vector<float>& e, double thr)
+{
+    std::vector<Onset> out;
+    const int n = (int) e.size();
+    for (int i = 0; i + 10 < n;)
+    {
+        const float d = e[(size_t) i + 10] - e[(size_t) i];
+        if (d <= thr) { ++i; continue; }
+        // the biggest 10 ms rise around here, then back to where the climb starts
+        int j = i; float best = d;
+        for (int k = i + 1; k < std::min (n - 10, i + 15); ++k) { const float dk = e[(size_t) k + 10] - e[(size_t) k]; if (dk > best) { best = dk; j = k; } }
+        int s = j;
+        while (s > 0 && s > j - 30 && e[(size_t) s - 1] < e[(size_t) s] - 0.3f) --s;
+        // the attack starts where the level leaves its floor
+        int s2 = s;
+        for (int k = s; k <= j + 10 && k < n; ++k) if (e[(size_t) k] > e[(size_t) s] + 1.5f) { s2 = std::max (s, k - 1); break; }
+        float pk = -200;
+        for (int k = j; k < std::min (n, j + 40); ++k) pk = std::max (pk, e[(size_t) k]);
+        const float tail = (s2 + 60 < n ? e[(size_t) s2 + 60] : e.back()) - pk;
+        out.push_back ({ s2 / 1000.0, pk, best, tail });
+        i = j + 40;
+    }
+    return out;
+}
+}
+
+void transcribeHits (const std::vector<float>& mono, double sr, Analysis& A)
+{
+    A.hits.clear();
+    A.risers.clear();
+    if (A.bars <= 0 || A.bpm <= 0) return;
+    const double beatSec = 60.0 / A.bpm, t0 = A.firstBeatSec;
+    const int nb = A.bars;
+    // risers: the pitched peak climbing over 2+ bars in a row
+    for (int b = 0; b < nb && b < (int) A.parts.size();)
+    {
+        if (A.parts[(size_t) b].riseTrend < 12.0f) { ++b; continue; }
+        int e = b;
+        while (e + 1 < nb && A.parts[(size_t) e + 1].riseTrend >= 12.0f) ++e;
+        if (e > b) A.risers.push_back ({ b, e });
+        b = e + 1;
+    }
+    const auto eClap = msEnvelope (filt (mono, sr, 800, 2500), sr);
+    const auto eSnr = msEnvelope (filt (mono, sr, 2500, 7000), sr);
+    const auto eTom = msEnvelope (filt (mono, sr, 300, 800), sr);
+    const auto eLow = msEnvelope (filt (mono, sr, 60, 1200), sr);
+    const auto eClick = msEnvelope (filt (mono, sr, 2000, 5000), sr);
+    const auto oClap = findOnsets (eClap, 4.0), oSnr = findOnsets (eSnr, 4.0), oTom = findOnsets (eTom, 4.0);
+    const auto oLow = findOnsets (eLow, 5.0), oClick = findOnsets (eClick, 8.0);
+    auto beatOf = [&] (double t) { return (t - t0) / beatSec; };
+    // where attacks sit against the grid: the kick clicks in the drops
+    {
+        std::vector<double> dev;
+        for (auto& o : oClick)
+        {
+            const double p = beatOf (o.t);
+            const int bar = (int) std::floor (p / 4.0);
+            if (bar < 0 || bar >= (int) A.kickMap.size() || A.kickMap[(size_t) bar] != 'K') continue;
+            const double d = p - std::round (p);
+            if (std::abs (d) < 0.15) dev.push_back (d);
+        }
+        A.hitOffset = dev.size() >= 16 ? percentile (dev, 0.5) : 0.0;
+    }
+    auto pos = [&] (const Onset& o) { return beatOf (o.t) - A.hitOffset; };
+    auto near = [&] (const std::vector<Onset>& v, double p, double tol, double minRise)
+    {
+        for (auto& o : v) { const double q = pos (o); if (q > p + tol) break; if (std::abs (q - p) <= tol && o.rise >= minRise) return true; }
+        return false;
+    };
+    auto perBar = [&] (const std::vector<Onset>& v)
+    {
+        std::vector<std::vector<Onset>> out ((size_t) nb);
+        for (auto& o : v) { const int bar = (int) std::floor (pos (o) / 4.0 + 1.0 / 64.0); if (bar >= 0 && bar < nb) out[(size_t) bar].push_back (o); }
+        return out;
+    };
+    const auto bClap = perBar (oClap), bSnr = perBar (oSnr), bTom = perBar (oTom), bLow = perBar (oLow);
+    auto q = [] (double p, double grid) { return std::round (p / grid) * grid; };
+    // a part's hits in a bar count only when its pattern comes back in a bar next to it (a groove repeats; noise doesn't)
+    auto repeats = [&] (const std::vector<std::vector<double>>& at, int b)
+    {
+        auto steps = [] (const std::vector<double>& v) { std::set<int> s; for (double p : v) s.insert ((int) std::lround ((p - std::floor (p / 4.0) * 4.0) * 4.0) % 16); return s; };
+        const auto me = steps (at[(size_t) b]);
+        if (me.empty()) return false;
+        for (int o : { b - 1, b + 1 })
+        {
+            if (o < 0 || o >= nb || at[(size_t) o].empty()) continue;
+            const auto them = steps (at[(size_t) o]);
+            int shared = 0;
+            for (int x : me) shared += them.count (x) > 0;
+            if (shared * 2 >= (int) me.size() || shared >= 4) return true;
+        }
+        return false;
+    };
+    auto fullKickAt = [&] (double p)
+    {
+        const long qb = std::lround (p);
+        return std::abs (p - (double) qb) < 0.06 && qb >= 0 && qb < (long) A.beatCodes.size() && A.beatCodes[(size_t) qb] == 2;
+    };
+    // ---- claps: noisy bursts in the clap band (any position: on the beat, on 2 and 4, fills). Not on a full kick
+    // (its click lands in the same band)
+    {
+        std::vector<std::vector<double>> at ((size_t) nb);
+        std::vector<std::vector<int>> vel ((size_t) nb);
+        for (int b = 0; b < nb; ++b)
+        {
+            float strongMax = -200; int strong = 0;
+            for (auto& o : bClap[(size_t) b]) if (o.rise >= 7.0f && ! fullKickAt (pos (o))) { ++strong; strongMax = std::max (strongMax, o.pk); }
+            if (strong < 2) continue;
+            for (auto& o : bClap[(size_t) b])
+            {
+                const double p = pos (o);
+                if (fullKickAt (p)) continue;
+                const bool ok = (o.rise >= 7.0f && o.pk >= strongMax - 9.0f) || (o.rise >= 4.0f && o.pk >= strongMax - 6.0f && near (oSnr, p, 0.06, 4.0));
+                if (ok) { at[(size_t) b].push_back (q (p, 0.125)); vel[(size_t) b].push_back (o.rise >= 7.0f ? 112 : 96); }
+            }
+        }
+        for (int b = 0; b < nb; ++b)
+            if (repeats (at, b))
+                for (size_t i = 0; i < at[(size_t) b].size(); ++i) A.hits.push_back ({ Song::HitClap, at[(size_t) b][i], vel[(size_t) b][i], 0.25, 60 });
+    }
+    // ---- snares: the snare band where no clap hit (a snare under a clap can't be told apart)
+    {
+        std::vector<std::vector<double>> at ((size_t) nb);
+        std::vector<std::vector<float>> pk ((size_t) nb);
+        for (int b = 0; b < nb; ++b)
+        {
+            for (auto& o : bSnr[(size_t) b])
+            {
+                const double p = pos (o);
+                if (o.rise < 6.0f || near (oClap, p, 0.06, 5.0) || fullKickAt (p)) continue;
+                at[(size_t) b].push_back (q (p, 0.25));
+                pk[(size_t) b].push_back (o.pk);
+            }
+            if (at[(size_t) b].size() < 2) { at[(size_t) b].clear(); pk[(size_t) b].clear(); }
+        }
+        for (int b = 0; b < nb; ++b)
+        {
+            if (! repeats (at, b)) continue;
+            const float mx = *std::max_element (pk[(size_t) b].begin(), pk[(size_t) b].end());
+            for (size_t i = 0; i < at[(size_t) b].size(); ++i)
+                A.hits.push_back ({ Song::HitSnare, at[(size_t) b][i], std::clamp ((int) std::lround (106 + (pk[(size_t) b][i] - mx) * 2.0), 80, 110), 0.25, 60 });
+        }
+    }
+    // ---- toms: pitched hits 300-800 Hz between the beats (the e, & and a), about as loud as each other, in a
+    // pattern that repeats
+    {
+        std::vector<std::vector<double>> at ((size_t) nb);
+        for (int b = 0; b < nb; ++b)
+        {
+            float mx = -200;
+            for (auto& o : bTom[(size_t) b]) if (o.rise >= 5.0f) mx = std::max (mx, o.pk);
+            int ea = 0;
+            for (auto& o : bTom[(size_t) b])
+            {
+                if (o.rise < 5.0f || o.pk < mx - 8.0f) continue;
+                const double p = q (pos (o), 0.25), inBeat = p - std::floor (p + 1e-6);
+                if (inBeat < 0.1 || (! at[(size_t) b].empty() && std::abs (at[(size_t) b].back() - p) < 0.01)) continue;   // on the beat: the kick
+                at[(size_t) b].push_back (p);
+                if (std::abs (inBeat - 0.5) > 0.1) ++ea;
+            }
+            if (ea < 3 || at[(size_t) b].size() < 4) at[(size_t) b].clear();
+        }
+        for (int b = 0; b < nb; ++b)
+        {
+            if (! repeats (at, b)) continue;
+            for (double p : at[(size_t) b])
+            {
+                const double inBeat = p - std::floor (p + 1e-6);
+                A.hits.push_back ({ Song::HitTom, p, std::abs (inBeat - 0.5) < 0.1 ? 100 : 55, 0.19, 56 });
+            }
+        }
+    }
+    // ---- hardcore stabs: loud low + mid hits off the beat, not a rolling bass (the same spot every beat)
+    {
+        std::vector<double> kickPk;
+        for (auto& o : oLow)
+        {
+            const double p = pos (o);
+            const int bar = (int) std::floor (p / 4.0);
+            if (bar >= 0 && bar < (int) A.kickMap.size() && A.kickMap[(size_t) bar] == 'K' && std::abs (p - std::round (p)) < 0.08) kickPk.push_back (o.pk);
+        }
+        const double ref = kickPk.size() >= 16 ? percentile (kickPk, 0.5) : 0.0;
+        for (int b = 0; b < nb && ! kickPk.empty(); ++b)
+        {
+            std::vector<double> at;
+            int off = 0, perBeat[4] = { 0, 0, 0, 0 };
+            for (auto& o : bLow[(size_t) b])
+            {
+                if (o.pk < ref - 3.5) continue;   // as loud as the drop's kicks
+                const double p = q (pos (o), 0.25);
+                if (! at.empty() && std::abs (p - at.back()) < 0.01) continue;
+                at.push_back (p);
+                const double inBeat = p - std::floor (p + 1e-6);
+                if (inBeat > 0.1) { ++off; ++perBeat[std::clamp ((int) std::lround (inBeat * 4.0), 0, 3)]; }
+            }
+            const bool rolling = perBeat[1] >= 4 || perBeat[2] >= 4 || perBeat[3] >= 4;   // the same spot every beat: a rolling bass
+            // stabs stand alone: a few big attacks, not a stream of hits (toms, rolls)
+            float bigRise = 0;
+            for (auto& o : bLow[(size_t) b]) bigRise = std::max (bigRise, o.rise);
+            const bool sparse = bLow[(size_t) b].size() <= 10 && bigRise >= 12.0f;
+            if (off < 2 || off > 5 || rolling || ! sparse) continue;
+            for (size_t i = 0; i < at.size(); ++i)
+            {
+                const double len = i + 1 < at.size() ? std::min (0.5, at[i + 1] - at[i]) : 0.5;
+                A.hits.push_back ({ Song::HitStab, at[i], 110, std::max (0.25, len), 60 });
+            }
+        }
+    }
+    // ---- the screech: its pitch every 16th (pitched, loud in 700 Hz - 6 kHz), new notes where it re-attacks
+    {
+        const auto band = filt (mono, sr, 700, 6000);
+        const auto eB = msEnvelope (band, sr);
+        const double st = beatSec / 4.0;
+        const int NH = 4096;
+        std::vector<double> w ((size_t) NH);
+        for (int i = 0; i < NH; ++i) w[(size_t) i] = 0.5 - 0.5 * std::cos (2.0 * kPi * i / (NH - 1));
+        const int steps = nb * 16;
+        std::vector<float> lvl ((size_t) steps, -200.0f);
+        auto msAt = [&] (double t) { return std::clamp ((int) (t * 1000.0), 0, (int) eB.size() - 1); };
+        for (int s = 0; s < steps; ++s)
+        {
+            const double ta = t0 + (s + A.hitOffset * 4.0) * st;
+            if (eB.empty() || ta + st > (double) mono.size() / sr) break;
+            double sum = 0; int c = 0;
+            for (int m = msAt (ta + 0.01); m < msAt (ta + st - 0.01); ++m) { sum += std::pow (10.0, eB[(size_t) m] / 10.0); ++c; }
+            lvl[(size_t) s] = (float) (10.0 * std::log10 (sum / std::max (c, 1) + 1e-12));
+        }
+        std::vector<double> lv (lvl.begin(), lvl.end());
+        const double ref = percentile (lv, 0.95);
+        std::vector<int> pitch ((size_t) steps, -1);
+        std::vector<bool> attack ((size_t) steps, false);
+        std::vector<float>& prom = A.scrProm;
+        prom.assign ((size_t) steps, 0.0f);
+        const double df = sr / NH;
+        for (int s = 0; s < steps; ++s)
+        {
+            if (lvl[(size_t) s] < ref - 15.0) continue;
+            const double ta = t0 + (s + A.hitOffset * 4.0) * st;
+            std::vector<std::complex<double>> a ((size_t) NH);
+            const long i0 = (long) ((ta + st * 0.5) * sr) - NH / 2;
+            for (int i = 0; i < NH; ++i) { const long k = i0 + i; a[(size_t) i] = k >= 0 && k < (long) mono.size() ? mono[(size_t) k] * w[(size_t) i] : 0.0; }
+            fft (a);
+            std::vector<double> lp ((size_t) NH / 2);
+            for (int i = 0; i < NH / 2; ++i) lp[(size_t) i] = std::log (std::abs (a[(size_t) i]) + 1e-9);
+            // harmonic product: the f0 (250-2000 Hz: a screech sits above the bass) whose first 5 harmonics are strongest; how far they stand out
+            double best = -1e18; int bi = 0;
+            for (int i = (int) (250 / df); i < (int) (2000 / df); ++i)
+            {
+                double sum = 0;
+                for (int h = 1; h <= 5; ++h)
+                {
+                    const int j = i * h;
+                    if (j + 1 >= NH / 2) break;
+                    sum += std::max ({ lp[(size_t) j - 1], lp[(size_t) j], lp[(size_t) j + 1] });
+                }
+                if (sum > best) { best = sum; bi = i; }
+            }
+            std::vector<double> band2;
+            for (int i = (int) (300 / df); i < (int) (6000 / df); ++i) band2.push_back (lp[(size_t) i]);
+            const double med = percentile (band2, 0.5);
+            prom[(size_t) s] = (float) (best / 5.0 - med);   // how far its harmonics stand out
+            const double f0 = bi * df;
+            pitch[(size_t) s] = (int) std::lround (69.0 + 12.0 * std::log2 (f0 / 440.0));
+            // a new attack: the level dips at the start of the 16th
+            const double tb = ta;
+            float mn = 200, mx = -200;
+            for (int m = msAt (tb - 0.012); m <= msAt (tb + 0.012); ++m) mn = std::min (mn, eB[(size_t) m]);
+            for (int m = msAt (tb + 0.012); m <= msAt (tb + st * 0.7); ++m) mx = std::max (mx, eB[(size_t) m]);
+            attack[(size_t) s] = mx - mn >= 2.5f;
+        }
+        A.scrPitch.assign (pitch.begin(), pitch.end());
+        A.scrAttack.assign (attack.begin(), attack.end());
+        A.scrLvl.assign (lvl.begin(), lvl.end());
+    }
+    // a bar with hardcore stabs: their ring lands in the tom band, so no toms there
+    {
+        std::set<int> stabBars;
+        for (auto& h : A.hits) if (h.part == Song::HitStab) stabBars.insert ((int) std::floor (h.beat / 4.0 + 1e-6));
+        A.hits.erase (std::remove_if (A.hits.begin(), A.hits.end(), [&] (const Analysis::Hit& h) { return h.part == Song::HitTom && stabBars.count ((int) std::floor (h.beat / 4.0 + 1e-6)); }), A.hits.end());
+    }
+    std::sort (A.hits.begin(), A.hits.end(), [] (const Analysis::Hit& a, const Analysis::Hit& b) { return a.beat < b.beat || (! (b.beat < a.beat) && a.part < b.part); });
+}
+
+} // namespace bb

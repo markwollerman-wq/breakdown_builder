@@ -65,10 +65,24 @@ public:
     int defLen;
 };
 
+// a button with a right-click menu
+class MenuButton : public juce::TextButton
+{
+public:
+    using juce::TextButton::TextButton;
+    std::function<void()> onRightClick;
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() && onRightClick) { onRightClick(); return; }
+        juce::TextButton::mouseDown (e);
+    }
+};
+
 class LaneGrid : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
-    LaneGrid (BbEditor& e, BbProcessor& p) : ed (e), proc (p) {}
+    LaneGrid (BbEditor& e, BbProcessor& p);
+    void repair (int mode);  // 1 fill gaps, 2 straighten, 0 undo
     void rebuild();          // lanes or box changed
     void refreshNotes();     // notes changed
     void paint (juce::Graphics&) override;
@@ -100,6 +114,7 @@ private:
     bool dropBox = false;
     int hoverRow = -1;
     std::unique_ptr<juce::FileChooser> chooser;
+    MenuButton repairBtn { "REPAIR" };
     static constexpr int nameW = 300, headerH = 20;
 };
 

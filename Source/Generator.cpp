@@ -1,5 +1,6 @@
 // Breakdown Builder (WOLLER) - pattern generators.
 #include "Generator.h"
+#include <array>
 #include <cmath>
 #include <functional>
 
@@ -1617,7 +1618,9 @@ static void replicateLearned (Out& o, const Song& song, const Box& b)
         for (int i = 0; i < b.len; ++i)
         {
             const int g = b.start + i;
-            const bool thinBar = g < (int) song.kickMap.size() && song.kickMap[(size_t) g] == 'k';
+            const char bc = g < (int) song.kickMap.size() ? song.kickMap[(size_t) g] : '.';
+            // a bar heard as no kick can still have quiet low kicks on every beat (learned as thin)
+            const bool thinBar = bc == 'k' || (bc == '.' && g < (int) song.learned.size() && song.learned[(size_t) g].thin);
             for (int j = 0; j < 4; ++j)
             {
                 const char c = song.kickBeats[(size_t) (g * 4 + j)];
@@ -1627,6 +1630,44 @@ static void replicateLearned (Out& o, const Song& song, const Box& b)
         }
     }
     if (! bars) return;
+    // the track's own hits (claps, snares, toms) replace the engine's in the bars where they were heard
+    {
+        const double from = b.start * 4.0, to = (b.start + b.len) * 4.0;
+        const int lanes[3] = { BK_Clap, BK_Snare, BK_Toms };
+        std::vector<std::array<bool, 3>> heard ((size_t) b.len, { false, false, false });
+        // a snare roll / build found bar by bar (L.snare) is the better reading where there is one
+        auto maskBar = [&] (const Song::LearnedHit& h) { const int g = (int) std::floor (h.beat / 4.0 + 1e-6); return h.part == Song::HitSnare && g >= 0 && g < (int) song.learned.size() && song.learned[(size_t) g].snare != 0; };
+        for (auto& h : song.learnedHits)
+            if (h.part <= Song::HitTom && h.beat >= from - 1e-3 && h.beat < to - 1e-3 && ! maskBar (h))
+                heard[(size_t) std::clamp ((int) std::floor ((h.beat - from) / 4.0 + 1e-6), 0, b.len - 1)][(size_t) h.part] = true;
+        for (int part = 0; part < 3; ++part)
+        {
+            const int L = lanes[part];
+            o.removeIf ([&] (const Note& n) { const int i = std::clamp ((int) std::floor (n.beat / 4.0 + 1e-6), 0, b.len - 1); return n.lane == L && heard[(size_t) i][(size_t) part]; });
+            if (part == Song::HitClap)   // a clap heard in a bar: the snare engine's clap doubling goes too
+                o.removeIf ([&] (const Note& n) { const int i = std::clamp ((int) std::floor (n.beat / 4.0 + 1e-6), 0, b.len - 1); return n.lane == BK_Snare && heard[(size_t) i][0] && ! heard[(size_t) i][1]; });
+        }
+        for (auto& h : song.learnedHits)
+            if (h.part <= Song::HitTom && h.beat >= from - 1e-3 && h.beat < to - 1e-3 && ! maskBar (h))
+                o.add (lanes[h.part], h.beat - from, h.vel, h.len);
+    }
+    // risers: where the track's riser climbs (from the bar it starts to the end of the bar it peaks)
+    {
+        std::vector<std::pair<int, int>> runs;
+        for (int i = 0; i < b.len; ++i)
+        {
+            if (! song.learned[(size_t) (b.start + i)].riser) continue;
+            int e = i;
+            while (e + 1 < b.len && song.learned[(size_t) (b.start + e + 1)].riser) ++e;
+            runs.push_back ({ i, e });
+            i = e;
+        }
+        if (! runs.empty())
+        {
+            o.removeIf ([] (const Note& n) { return n.lane == BK_Riser; });
+            for (auto& r : runs) o.add (BK_Riser, r.first * 4.0, 108, (r.second - r.first + 1) * 4.0 - 0.05);
+        }
+    }
     int hatHits = 0;
     for (int i = 0; i < b.len; ++i) for (int k = 0; k < 16; ++k) hatHits += (song.learned[(size_t) (b.start + i)].hat >> k) & 1;
     for (int i = 0; i < b.len; ++i)
@@ -1635,7 +1676,9 @@ static void replicateLearned (Out& o, const Song& song, const Box& b)
         if (L.snare != 0)
         {
             // a roll or build: the track's own hits, getting louder through the bar
-            o.removeIf ([&] (const Note& n) { return (n.lane == BK_Snare || n.lane == BK_Clap) && inBar (n, i); });
+            bool clapHeard = false;
+            for (auto& h : song.learnedHits) if (h.part == Song::HitClap && h.beat >= (b.start + i) * 4.0 - 1e-3 && h.beat < (b.start + i + 1) * 4.0 - 1e-3) { clapHeard = true; break; }
+            o.removeIf ([&] (const Note& n) { return (n.lane == BK_Snare || (n.lane == BK_Clap && ! clapHeard)) && inBar (n, i); });
             for (int k = 0; k < 16; ++k) if ((L.snare >> k) & 1) o.add (BK_Snare, i * 4.0 + k * 0.25, 96 + k);
         }
         if (hatHits >= 8)
@@ -1647,6 +1690,60 @@ static void replicateLearned (Out& o, const Song& song, const Box& b)
         }
         if (L.gap)   // the track pauses: the drums rest (the sweeps and effects stay)
             o.removeIf ([&] (const Note& n) { return inBar (n, i) && n.lane < kNumBreakLanes && n.lane != BK_Riser && n.lane != BK_RevCrash && n.lane != BK_Down; });
+    }
+}
+
+// the IN lanes the track plays in a learned breakdown: hardcore stabs (heard as hits, not kicks) and the screech
+// riser's own notes (exact pitches, its rhythm, re-triggered where it pulses)
+static void replicateLearnedExtras (Out& o, const Song& song, const Box& b)
+{
+    if (song.scratch() || b.geti ("replicate") != 1 || song.learnedHits.empty()) return;
+    const double from = b.start * 4.0, to = (b.start + b.len) * 4.0;
+    int stabL = -1, srL = -1, stabRow = -1;
+    for (int i = 0; i < (int) song.dropLanes.size(); ++i)
+    {
+        const auto& dl = song.dropLanes[(size_t) i];
+        if (! dl.enabled) continue;
+        const int key = 1000 + dl.uid;
+        const bool in = defaultBreakIn (dl.role, b.type) ? ! b.notIncluded.count (key) : b.include.count (key) > 0;
+        if (dl.role == Role::HardcoreStab && in) stabL = kNumBreakLanes + i;
+        if (dl.role == Role::ScreechRiser && in) srL = kNumBreakLanes + i;
+        if (dl.role == Role::Stab) stabRow = kNumBreakLanes + i;
+    }
+    // hardcore stabs: the track's hits, and no kick where a stab was heard (its low end read as a kick)
+    if (stabL >= 0)
+    {
+        std::vector<bool> stabBar ((size_t) b.len, false);
+        for (auto& h : song.learnedHits)
+            if (h.part == Song::HitStab && h.beat >= from - 1e-3 && h.beat < to - 1e-3)
+                stabBar[(size_t) std::clamp ((int) std::floor ((h.beat - from) / 4.0 + 1e-6), 0, b.len - 1)] = true;
+        // heard in this breakdown: only the track's stabs (none from the engine in the other bars)
+        if (std::find (stabBar.begin(), stabBar.end(), true) != stabBar.end()) o.removeIf ([&] (const Note& n) { return n.lane == stabL; });
+        for (auto& h : song.learnedHits)
+        {
+            if (h.part != Song::HitStab || h.beat < from - 1e-3 || h.beat >= to - 1e-3) continue;
+            const double at = h.beat - from;
+            o.removeIf ([&] (const Note& n) { return (n.lane == BK_Kick || n.lane == BK_KickThin) && std::abs (n.beat - at) < 0.06; });
+            o.add (stabL, at, h.vel, h.len, kBaseNote);
+        }
+    }
+    // the screech: where it was transcribed, the track's notes take the place of the generated ones
+    if (srL >= 0 && b.geti ("srTrans") == 1)
+    {
+        const auto& dl = song.dropLanes[(size_t) (srL - kNumBreakLanes)];
+        std::vector<bool> bar ((size_t) b.len, false);
+        bool any = false;
+        for (auto& h : song.learnedHits)
+            if (h.part == Song::HitScreech && h.beat >= from - 1e-3 && h.beat < to - 1e-3)
+            { bar[(size_t) std::clamp ((int) std::floor ((h.beat - from) / 4.0 + 1e-6), 0, b.len - 1)] = true; any = true; }
+        if (any)
+        {
+            o.removeIf ([&] (const Note& n) { return n.lane == srL; });
+            if (stabRow >= 0) o.removeIf ([&] (const Note& n) { return n.lane == stabRow && bar[(size_t) std::clamp ((int) std::floor (n.beat / 4.0 + 1e-6), 0, b.len - 1)]; });
+            for (auto& h : song.learnedHits)
+                if (h.part == Song::HitScreech && h.beat >= from - 1e-3 && h.beat < to - 1e-3)
+                    o.add (srL, h.beat - from, h.vel, std::max (0.05, h.len - 0.02), std::clamp (h.note - dl.note + kBaseNote, 0, 127));   // played back at the track's pitch
+        }
     }
 }
 
@@ -1757,6 +1854,7 @@ static std::vector<Note> generateRaw (const Song& song, int index, const GenOpti
     }
     if (isBreak (b.type)) replicateLearned (o, song, b);
     if (isBreak (b.type)) genBreakExtras (o, song, index);
+    if (isBreak (b.type)) replicateLearnedExtras (o, song, b);
     std::sort (o.v.begin(), o.v.end(), [] (const Note& x, const Note& y) { return x.beat < y.beat || (! (y.beat < x.beat) && x.lane < y.lane); });
     if (fillsOut != nullptr) *fillsOut = o.fills;
     return o.v;
@@ -2197,8 +2295,165 @@ std::vector<Note> generateBox (const Song& song, int index, const GenOptions& op
                 n.note = std::clamp (n.note + ls.pitch, 0, 127);
             }
     }
+    if (b.repMode != 0 && ! opt.noRepair)
+    {
+        // REPAIR on top: the hits it took out go, the ones it filled in come in (not on a lane muted, locked or
+        // playing your own pattern since)
+        auto frozen = [&] (int lane) { const int key = laneKey (song, b, lane); return b.muted.count (key) || b.locked.count (key) || b.userPat.count (key); };
+        for (auto& d : b.repDel)
+            v.erase (std::remove_if (v.begin(), v.end(), [&] (const Note& n) { return n.lane == d.lane && std::abs (n.beat - d.beat) < 1e-3 && ! frozen (n.lane); }), v.end());
+        for (auto& a : b.repAdd) if (! frozen (a.lane)) v.push_back (a);
+    }
     cleanUpNotes (v);
     return v;
+}
+
+// ---------------------------------------------------------------- REPAIR
+// Each lane's groove, made solid: the bars of a box are lined up (in a 1-, 2- or 4-bar cycle) and every 32nd step
+// gets a vote. Fill Gaps: a step most bars play but this bar missed is filled in (the velocity following the lane's
+// build), a hit only this bar plays is taken out; phrase ends (every 4th bar, the last bar) keep their fills.
+// Straighten: every bar plays the main pattern. Across lanes: no closed hat on the open hat's step, no kick on a
+// hardcore stab.
+static bool repairableRole (Role r)
+{
+    return ! (r == Role::Riser || r == Role::RevCrash || r == Role::Downlifter || r == Role::Crash || r == Role::Impact
+              || r == Role::ScreechRiser || r == Role::Acid || r == Role::Vocal || r == Role::VocalChop);
+}
+
+int repairBox (Song& song, int index, bool straighten)
+{
+    if (index < 0 || index >= (int) song.boxes.size()) return 0;
+    Box& b = song.boxes[(size_t) index];
+    b.repAdd.clear(); b.repDel.clear(); b.repMode = 0;
+    if (b.type == BoxType::Empty || b.type == BoxType::MixCheck || b.len < 3) return 0;
+    GenOptions o2;
+    o2.noRepair = true;
+    const std::vector<Note> v = generateBox (song, index, o2);
+    const bool drop = isDropType (b.type);
+    const int nLanes = drop ? (int) song.dropLanes.size() : numBreakRows (song);
+    const int n = b.len;
+    auto isFill = [&] (int bar) { return bar % 4 == 3 || bar == n - 1; };
+    std::vector<Note> add, del;
+    for (int lane = 0; lane < nLanes; ++lane)
+    {
+        const Role r = drop ? song.dropLanes[(size_t) lane].role : breakRowRole (song, lane);
+        if (! repairableRole (r)) continue;
+        const int key = laneKey (song, b, lane);
+        if (b.muted.count (key) || b.locked.count (key) || b.userPat.count (key)) continue;
+        // the lane's hits, bar by bar, on a 32nd grid
+        std::vector<std::map<int, Note>> bars ((size_t) n);
+        for (auto& x : v)
+        {
+            if (x.lane != lane) continue;
+            const int bar = std::clamp ((int) std::floor (x.beat / 4.0 + 1.0 / 64.0), 0, n - 1);
+            const int st = std::clamp ((int) std::lround ((x.beat - bar * 4.0) * 8.0), 0, 31);
+            bars[(size_t) bar].emplace (st, x);
+        }
+        std::vector<int> voters;
+        for (int bar = 0; bar < n; ++bar) if (! bars[(size_t) bar].empty() && ! isFill (bar)) voters.push_back (bar);
+        if (voters.size() < 3) continue;
+        // the cycle: the shortest of 1, 2, 4 bars that agrees about as well as the best
+        auto agreement = [&] (int L, bool& ok)
+        {
+            double agree = 0, total = 0;
+            ok = true;
+            for (int p = 0; p < L; ++p)
+            {
+                std::vector<int> grp;
+                for (int bar : voters) if (bar % L == p) grp.push_back (bar);
+                if (grp.size() < 2) { ok = false; continue; }
+                for (int st = 0; st < 32; ++st)
+                {
+                    int c = 0;
+                    for (int bar : grp) c += bars[(size_t) bar].count (st) > 0;
+                    agree += std::max (c, (int) grp.size() - c);
+                    total += (double) grp.size();
+                }
+            }
+            return total > 0 ? agree / total : 0.0;
+        };
+        int cycle = 1; double best = 0;
+        std::map<int, double> ag;
+        for (int L : { 1, 2, 4 }) { bool ok; const double a = agreement (L, ok); if (ok) { ag[L] = a; best = std::max (best, a); } }
+        for (int L : { 1, 2, 4 }) if (ag.count (L) && ag[L] >= best - 0.02) { cycle = L; break; }
+        for (int bar = 0; bar < n; ++bar)
+        {
+            if (bars[(size_t) bar].empty() || isFill (bar)) continue;   // a bar the lane rests in stays resting; fills stay
+            // the vote: the other bars of this 8-bar phrase (a breakdown changes groove from phrase to phrase)
+            std::vector<int> grp;
+            for (int o : voters) if (o % cycle == bar % cycle && o != bar && o / 8 == bar / 8) grp.push_back (o);
+            if (grp.size() < 2) continue;
+            // hits no other bar of the phrase plays: one on its own is a stray, several together are a fill
+            int odd = 0;
+            for (auto& kv : bars[(size_t) bar])
+            {
+                bool elsewhere = false;
+                for (int o : grp) elsewhere = elsewhere || bars[(size_t) o].count (kv.first) > 0;
+                odd += ! elsewhere;
+            }
+            for (int st = 0; st < 32; ++st)
+            {
+                std::vector<int> with;
+                for (int o : grp) if (bars[(size_t) o].count (st)) with.push_back (o);
+                const double share = (double) with.size() / (double) grp.size();
+                const bool has = bars[(size_t) bar].count (st) > 0;
+                const bool want = straighten ? share >= 0.5 : share >= 0.6 && with.size() >= 2;
+                const bool drop2 = straighten ? share < 0.5 : share <= 0.0 && odd == 1 && grp.size() >= 2;
+                if (! has && want)
+                {
+                    // fill it in: the velocity between the nearest bars that play it (a build keeps building)
+                    int before = -1, after = -1;
+                    for (int o : with) { if (o < bar) before = o; if (o > bar && after < 0) after = o; }
+                    const Note& ref = bars[(size_t) (before >= 0 ? before : after)].at (st);
+                    Note x = ref;
+                    x.beat = bar * 4.0 + st / 8.0;
+                    if (before >= 0 && after >= 0)
+                    {
+                        const int v0 = bars[(size_t) before].at (st).vel, v1 = bars[(size_t) after].at (st).vel;
+                        x.vel = (int) std::lround (v0 + (v1 - v0) * (double) (bar - before) / (double) (after - before));
+                    }
+                    x.lane = lane;
+                    add.push_back (x);
+                }
+                else if (has && drop2) del.push_back (bars[(size_t) bar].at (st));
+            }
+        }
+    }
+    // across lanes
+    auto laneOfRole = [&] (Role r) { for (int l = 0; l < nLanes; ++l) if ((drop ? song.dropLanes[(size_t) l].role : breakRowRole (song, l)) == r) return l; return -1; };
+    auto plays = [&] (int lane, double beat)
+    {
+        for (auto& x : v) if (x.lane == lane && std::abs (x.beat - beat) < 1.0 / 32.0) { bool gone = false; for (auto& d : del) gone = gone || (d.lane == lane && std::abs (d.beat - x.beat) < 1e-3); if (! gone) return true; }
+        for (auto& x : add) if (x.lane == lane && std::abs (x.beat - beat) < 1.0 / 32.0) return true;
+        return false;
+    };
+    const int ch = drop ? laneOfRole (Role::ClosedHat) : BK_CHat, oh = drop ? laneOfRole (Role::OpenHat) : BK_OHat;
+    const int stab = laneOfRole (Role::HardcoreStab);
+    auto lanesOf = [&] (int lane, std::vector<Note> notes) { std::vector<Note> out; for (auto& x : notes) if (x.lane == lane) out.push_back (x); return out; };
+    std::vector<Note> all = v;
+    for (auto& x : add) all.push_back (x);
+    for (auto& x : all)
+    {
+        const bool gone = std::any_of (del.begin(), del.end(), [&] (const Note& d) { return d.lane == x.lane && std::abs (d.beat - x.beat) < 1e-3; });
+        if (gone) continue;
+        bool kill = false;
+        if (ch >= 0 && oh >= 0 && x.lane == ch && plays (oh, x.beat)) kill = true;                           // the open hat's step: no closed hat
+        if (! drop && stab >= 0 && (x.lane == BK_Kick || x.lane == BK_KickThin) && plays (stab, x.beat)) kill = true;   // a stab, not a kick
+        if (! kill) continue;
+        const auto it = std::find_if (add.begin(), add.end(), [&] (const Note& a) { return a.lane == x.lane && std::abs (a.beat - x.beat) < 1e-3; });
+        if (it != add.end()) add.erase (it); else del.push_back (x);
+    }
+    (void) lanesOf;
+    b.repAdd = add; b.repDel = del;
+    b.repMode = straighten ? 2 : 1;
+    return (int) (add.size() + del.size());
+}
+
+void undoRepair (Song& song, int index)
+{
+    if (index < 0 || index >= (int) song.boxes.size()) return;
+    Box& b = song.boxes[(size_t) index];
+    b.repAdd.clear(); b.repDel.clear(); b.repMode = 0;
 }
 
 const LaneSet* laneSetFor (const Song& song, int boxIndex, int lane)

@@ -7,6 +7,7 @@ namespace bb
 struct GenOptions
 {
     double revCrashBeats = 4.0;   // length of the reverse crash sample, so it ends exactly on the drop
+    bool noRepair = false;        // the box as generated, without its REPAIR
 };
 
 // notes for one box, from its start (locks and mutes applied). Breakdowns use BreakLane lanes,
@@ -70,5 +71,9 @@ int addUserPattern (Song&, const Song::UserPattern&);       // returns its index
 int setUserPattern (Song&, int boxIndex, int lane, int patIndex, int scope);
 int userPatternFor (const Song&, int boxIndex, int lane);   // -1 = generated
 std::vector<Note> applyUserPatternTo (std::vector<Note>, const Song&, int boxIndex, int lane, int pat);   // for tests: one lane's notes swapped for a pattern (no fills)
-bool userPatternAllowed (const Song&, int boxIndex, int lane);   // drop lanes in drop boxes; IN lanes in breakdowns (not the engine's own)
+bool userPatternAllowed (const Song&, int boxIndex, int lane);
+// REPAIR: fills in hits a lane's pattern says are missing and takes out hits that don't fit (phrase-end fills stay),
+// or with straighten every bar plays the main pattern. Stored on the box (repAdd / repDel). Returns the changes
+int repairBox (Song&, int index, bool straighten = false);
+void undoRepair (Song&, int index);   // drop lanes in drop boxes; IN lanes in breakdowns (not the engine's own)
 } // namespace bb

@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.7.2", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.8.0", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -388,7 +388,7 @@ int main (int argc, char** argv)
     }
 
     std::cout << "Your own patterns (MIDI file)" << std::endl;
-    int patDrops = 0, ohLane = -1;
+    int patDrops = 0, ohLane = -1, repBox = -1;
     {
         // a 1-bar open hat clip the way Ableton writes it: one track, the clip's end as the end of the track
         juce::MidiFile mf;
@@ -421,6 +421,9 @@ int main (int argc, char** argv)
         for (size_t i = 0; i < p.song.boxes.size(); ++i) if (p.song.boxes[i].type == bb::BoxType::Drop) { di = (int) i; break; }
         for (size_t i = 0; i < p.song.dropLanes.size(); ++i) if (p.song.dropLanes[i].role == bb::Role::OpenHat) ohLane = (int) i;
         patDrops = bb::setUserPattern (p.song, di, ohLane, pi, 1);
+        // a breakdown repaired, to come back with the set
+        for (size_t i = 0; i < p.song.boxes.size(); ++i) if (bb::isBreak (p.song.boxes[i].type) && p.song.boxes[i].len >= 8) { repBox = (int) i; break; }
+        if (repBox >= 0) bb::repairBox (p.song, repBox);
         p.songChanged();
         check (patDrops > 0 && bb::userPatternFor (p.song, di, ohLane) == pi, "pattern on the open hat in every drop (" + juce::String (patDrops) + " boxes)");
         dir.deleteRecursively();
@@ -443,6 +446,11 @@ int main (int argc, char** argv)
             check (p2.song.patterns.size() == p.song.patterns.size() && ! p2.song.patterns.empty() && p2.song.patterns[0].notes.size() == p.song.patterns[0].notes.size()
                    && p2.song.patterns[0].humanise == p.song.patterns[0].humanise && n == patDrops, "your patterns and where they play are saved with the set");
         }
+        check (p2.song.learnedHits.size() == p.song.learnedHits.size() && ! p.song.learnedHits.empty(), "the transcribed hits are saved with the set (" + juce::String ((int) p.song.learnedHits.size()) + ")");
+        if (repBox >= 0)
+            check (p2.song.boxes[(size_t) repBox].repMode == p.song.boxes[(size_t) repBox].repMode && p2.song.boxes[(size_t) repBox].repAdd.size() == p.song.boxes[(size_t) repBox].repAdd.size()
+                   && p2.song.boxes[(size_t) repBox].repDel.size() == p.song.boxes[(size_t) repBox].repDel.size() && p2.boxNotes (repBox).size() == p.boxNotes (repBox).size(),
+                   "a REPAIR is saved with the set (" + juce::String ((int) p.song.boxes[(size_t) repBox].repAdd.size()) + " added, " + juce::String ((int) p.song.boxes[(size_t) repBox].repDel.size()) + " taken out)");
         bool same = true;
         for (int i = 0; i < (int) p.song.boxes.size(); ++i)
         {
@@ -593,6 +601,18 @@ int main (int argc, char** argv)
             pump (150);
             snapshot (*ed, outDir.getChildFile ("screenshot_pattern.png"));
             bb::setUserPattern (pv.song, md, oh, -1, 0);
+            be->edited();
+        }
+        {
+            // REPAIR on the 40-bar breakdown: outlined = filled in, faint = taken out
+            const int fb = pv.song.boxAtBar (60);
+            be->select (pv.song.boxes[(size_t) fb].uid);
+            bb::repairBox (pv.song, fb);
+            be->edited();
+            pump (150);
+            snapshot (*ed, outDir.getChildFile ("screenshot_repair.png"));
+            check (pv.song.boxes[(size_t) fb].repMode == 1, "REPAIR on the breakdown shown in the editor");
+            bb::undoRepair (pv.song, fb);
             be->edited();
         }
         be->select (pv.song.boxes[(size_t) pv.song.boxAtBar (15)].uid);

@@ -6,6 +6,9 @@
 #include "Synth.h"
 #include "WavIO.h"
 #include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <array>
 #include <cmath>
 
 using namespace bb;
@@ -38,10 +41,14 @@ static void renderSong (const Song& song, double sr, std::vector<float>& L, std:
             R[(size_t) (p + i)] += s->r[(size_t) k] * g;
         }
     };
-    for (auto& n : wholeSongDrops (song)) place (snd.get (song.dropLanes[(size_t) n.lane].role), n.beat, n.vel, n.note, song.dropLanes[(size_t) n.lane].note);
+    for (auto& n : wholeSongDrops (song))
+    {
+        if (n.lane < 0 || n.lane >= (int) song.dropLanes.size()) { place (snd.get (Role::KickThin), n.beat, n.vel, 60, 60); continue; }   // the outro's Kick Thin
+        place (snd.get (song.dropLanes[(size_t) n.lane].role), n.beat, n.vel, n.note, song.dropLanes[(size_t) n.lane].note);
+    }
     for (auto& n : wholeSongBreaks (song))
     {
-        const Role r = breakLaneRole (n.lane);
+        const Role r = breakRowRole (song, n.lane);
         place ((r == Role::Riser || r == Role::Downlifter) ? snd.sweep (r, (int) (n.len * spb)) : snd.get (r), n.beat, n.vel, n.note, kBaseNote);
     }
     float pk = 1e-9f;
@@ -1109,7 +1116,134 @@ int main (int argc, char** argv)
             for (int b2 = 88; b2 < 104; ++b2) fake += song.learned[(size_t) b2].vocal ? 1 : 0;
             CHECK (fake == 0, "Bounce Back: the acid and screech in 89-104 aren't taken for vocals (%d)", fake);
         }
-        CHECK (fl.geti ("acidEnds") == 1 && scat > 4 && lastBarHits == 0, "Bounce Back: screech stabs scatter after the acid in the filler (%d), last bar empty", scat);
+        (void) scat; (void) lastBarHits;
+        // ---- against the producer's own MIDI (Tools/answers): breakdown bars 37-40 and the screech riser 152-160
+        {
+            std::string dir = __FILE__;
+            dir = dir.substr (0, dir.find_last_of ("/\\") + 1) + "answers/";
+            auto key = [&] (const char* name)
+            {
+                std::vector<std::array<double, 4>> v;
+                std::ifstream in (dir + "bounce_back_" + name + ".txt");
+                std::string line;
+                while (std::getline (in, line))
+                {
+                    if (line.empty() || line[0] == '#') continue;
+                    std::istringstream ls (line);
+                    double st2, ln, nt, vl;
+                    if (ls >> st2 >> ln >> nt >> vl) v.push_back ({ st2, ln, nt, vl });
+                }
+                return v;
+            };
+            const int bi37 = song.boxAtBar (36);
+            const Box& b37 = song.boxes[(size_t) bi37];
+            const auto gen = generateBox (song, bi37);
+            int stabRow = -1, srRow = -1, stabLane = -1;
+            for (size_t i2 = 0; i2 < song.dropLanes.size(); ++i2)
+            {
+                if (song.dropLanes[i2].role == Role::HardcoreStab) stabRow = kNumBreakLanes + (int) i2;
+                if (song.dropLanes[i2].role == Role::ScreechRiser) srRow = kNumBreakLanes + (int) i2;
+                if (song.dropLanes[i2].role == Role::Stab) stabLane = kNumBreakLanes + (int) i2;
+            }
+            // hits the plugin writes on a lane in bars 37-40, matched to the key within a tolerance (beats)
+            auto scoreIn = [&] (const std::vector<Note>& notes, const char* name, int lane, double tol, int& hit, int& total, int& extra)
+            {
+                const auto k = key (name);
+                std::vector<double> mine;
+                for (auto& n : notes) if (n.lane == lane) { const double at = n.beat + b37.start * 4.0; if (at >= 36 * 4 - 1e-6 && at < 40 * 4 - 1e-6) mine.push_back (at); }
+                hit = 0; total = 0;
+                std::vector<bool> used (mine.size(), false);
+                for (auto& x : k)
+                {
+                    if (x[0] < 36 * 4 - 1e-6 || x[0] >= 40 * 4 - 1e-6) continue;
+                    ++total;
+                    for (size_t j = 0; j < mine.size(); ++j) if (! used[j] && std::abs (mine[j] - x[0]) <= tol + 1e-6) { used[j] = true; ++hit; break; }
+                }
+                extra = (int) std::count (used.begin(), used.end(), false);
+            };
+            auto score = [&] (const char* name, int lane, double tol, double minHit, int maxExtra)
+            {
+                const auto k = key (name);
+                std::vector<double> mine;
+                for (auto& n : gen) if (n.lane == lane) { const double at = n.beat + b37.start * 4.0; if (at >= 36 * 4 - 1e-6 && at < 40 * 4 - 1e-6) mine.push_back (at); }
+                int hit = 0, total = 0;
+                std::vector<bool> used (mine.size(), false);
+                for (auto& x : k)
+                {
+                    if (x[0] < 36 * 4 - 1e-6 || x[0] >= 40 * 4 - 1e-6) continue;
+                    ++total;
+                    for (size_t j = 0; j < mine.size(); ++j) if (! used[j] && std::abs (mine[j] - x[0]) <= tol + 1e-6) { used[j] = true; ++hit; break; }
+                }
+                const int extra = (int) std::count (used.begin(), used.end(), false);
+                std::printf ("  answer key %-9s %2d of %2d hits (%3.0f%%), %d extra\n", name, hit, total, total ? 100.0 * hit / total : 0.0, extra);
+                CHECK (total > 0 && hit >= minHit * total && extra <= maxExtra, "Bounce Back bars 37-40, %s: %d of %d hits, %d extra", name, hit, total, extra);
+            };
+            score ("kickthin", BK_KickThin, 0.05, 0.85, 0);
+            score ("toms", BK_Toms, 0.05, 0.95, 2);
+            score ("clap", BK_Clap, 0.13, 0.70, 6);    // the key puts the clap a 32nd early; the track's clap starts with the beat
+            score ("snare", BK_Snare, 0.05, 0.60, 4);
+            score ("stabs", stabRow, 0.26, 0.65, 3);
+            // no full kicks where the stabs are (bar 40 was read as kicks before)
+            int fake = 0;
+            for (auto& n : gen) if (n.lane == BK_Kick && n.beat + b37.start * 4.0 >= 39 * 4 - 1e-6 && n.beat + b37.start * 4.0 < 40 * 4 - 1e-6) ++fake;
+            CHECK (fake == 0, "Bounce Back bar 40: hardcore stabs, not kicks (%d kicks)", fake);
+            // REPAIR on the breakdown: the hit rates against the producer's MIDI before and after
+            {
+                struct L { const char* n; int lane; double tol; };
+                const L ls[] = { { "kickthin", BK_KickThin, 0.05 }, { "toms", BK_Toms, 0.05 }, { "clap", BK_Clap, 0.13 }, { "snare", BK_Snare, 0.05 }, { "stabs", stabRow, 0.26 } };
+                int hb = 0, eb = 0, ha = 0, ea = 0, tt = 0;
+                const int changes = repairBox (song, bi37);
+                const auto rep = generateBox (song, bi37);
+                for (auto& l : ls)
+                {
+                    int h0, t0, e0, h1, t1, e1;
+                    scoreIn (gen, l.n, l.lane, l.tol, h0, t0, e0);
+                    scoreIn (rep, l.n, l.lane, l.tol, h1, t1, e1);
+                    std::printf ("  REPAIR %-9s %2d -> %2d of %2d hits, extra %d -> %d\n", l.n, h0, h1, t0, e0, e1);
+                    hb += h0; ha += h1; eb += e0; ea += e1; tt += t0;
+                }
+                CHECK (changes > 0 && song.boxes[(size_t) bi37].repMode == 1 && ha - ea >= hb - eb, "REPAIR on Bounce Back's breakdown: %d changes, hits %d -> %d of %d, extra %d -> %d", changes, hb, ha, tt, eb, ea);
+                // what was added is on the box, and taking it back gives the box as it was
+                const auto& rb = song.boxes[(size_t) bi37];
+                int added = 0;
+                for (auto& x : rb.repAdd) added += std::any_of (rep.begin(), rep.end(), [&] (const Note& y) { return y.lane == x.lane && std::abs (y.beat - x.beat) < 1e-3; });
+                CHECK (added == (int) rb.repAdd.size(), "every hit REPAIR added plays (%d of %zu)", added, rb.repAdd.size());
+                undoRepair (song, bi37);
+                CHECK (generateBox (song, bi37).size() == gen.size() && song.boxes[(size_t) bi37].repMode == 0, "UNDO REPAIR gives the box back as it was");
+                // straighten: every bar of a lane plays its main pattern (fills kept)
+                const int sc = repairBox (song, bi37, true);
+                CHECK (sc >= changes && song.boxes[(size_t) bi37].repMode == 2, "Straighten changes at least as much as Fill Gaps (%d vs %d)", sc, changes);
+                undoRepair (song, bi37);
+            }
+            // the riser climbs over 38-41 and 49-55: the Riser lane follows it
+            int r38 = 0;
+            for (auto& n : gen) if (n.lane == BK_Riser && std::abs (n.beat + b37.start * 4.0 - 37 * 4) < 0.01 && n.len >= 15.0) ++r38;
+            CHECK (r38 == 1, "Bounce Back: the riser plays from bar 38 to the end of bar 41");
+            // the screech riser 153-160: the track's notes (exact pitches), in place of generated stabs
+            const int fi = song.boxAtBar (150);
+            const Box& fb = song.boxes[(size_t) fi];
+            const auto fv = generateBox (song, fi);
+            const auto sk = key ("screech");
+            std::vector<std::array<double, 3>> mine;
+            int stabsThere = 0;
+            for (auto& n : fv)
+            {
+                const double at = n.beat + fb.start * 4.0;
+                if (n.lane == srRow) mine.push_back ({ at, n.len, (double) (n.note - kBaseNote + song.dropLanes[(size_t) (srRow - kNumBreakLanes)].note) });
+                if (n.lane == stabLane && at >= 152 * 4 - 1e-6) ++stabsThere;
+            }
+            auto sounding = [] (const auto& v, double t, bool four) { for (auto& x : v) if (t >= x[0] - 0.01 && t < x[0] + std::max (x[1], 0.25) - 0.01) return (int) (four ? x[2] : x[2]); return -1; };
+            int both = 0, same = 0, keyOnly = 0;
+            for (double t = 152 * 4; t < 160 * 4 - 1e-6; t += 0.25)
+            {
+                int kp = -1; for (auto& x : sk) if (t >= x[0] - 0.01 && t < x[0] + x[1] - 0.01) { kp = (int) x[2]; break; }
+                const int mp = sounding (mine, t, false);
+                if (kp >= 0 && mp >= 0) { ++both; same += kp == mp; } else if (kp >= 0) ++keyOnly;
+            }
+            std::printf ("  answer key screech   %d of %d 16ths found, %d at the right pitch (%.0f%%)\n", both, both + keyOnly, same, both ? 100.0 * same / both : 0.0);
+            CHECK (both >= 0.85 * (both + keyOnly) && same >= 0.7 * both, "Bounce Back 153-160: the screech riser's notes (%d of %d found, %d right pitch)", both, both + keyOnly, same);
+            CHECK (stabsThere == 0, "Bounce Back 153-160: no generated screech stabs on top of the screech riser (%d)", stabsThere);
+        }
         (void) uAcid;
         {
             // the breakdown's kicks: one on the downbeat of every other bar, 89-103 (they were missing before v1.6.1)
@@ -1213,6 +1347,41 @@ int main (int argc, char** argv)
             for (auto& n : generateBox (s, (int) i)) notes += n.lane == vc || n.lane == kNumBreakLanes + vc;
         }
         CHECK (notes == 0 && isExtraBreakLane (s, kNumBreakLanes + vc), "Vocal Chop stays empty everywhere, even ticked IN (%d notes)", notes);
+    }
+    std::printf ("REPAIR\n");
+    {
+        Song s;
+        s.mode = Mode::Scratch;
+        applyTemplate (s, "Hard techno track");
+        int di = -1, fi = -1;
+        for (size_t i = 0; i < s.boxes.size(); ++i)
+        {
+            if (di < 0 && s.boxes[i].type == BoxType::Drop && s.boxes[i].len >= 16) di = (int) i;
+            if (fi < 0 && s.boxes[i].type == BoxType::Full) fi = (int) i;
+        }
+        for (int bi : { di, fi })
+        {
+            if (bi < 0) continue;
+            const auto before = generateBox (s, bi);
+            const int c = repairBox (s, bi);
+            const auto after = generateBox (s, bi);
+            const Box& b = s.boxes[(size_t) bi];
+            // the phrase-end bars (every 4th, the last) keep their fills
+            bool fillsKept = true;
+            for (auto& x : b.repAdd) { const int bar = (int) std::floor (x.beat / 4.0 + 1.0 / 64.0); fillsKept = fillsKept && bar % 4 != 3 && bar != b.len - 1; }
+            for (auto& x : b.repDel) { const int bar = (int) std::floor (x.beat / 4.0 + 1.0 / 64.0); fillsKept = fillsKept && bar % 4 != 3 && bar != b.len - 1; }
+            CHECK ((b.repMode == 1 && (int) after.size() == (int) before.size() + (int) b.repAdd.size() - (int) b.repDel.size()) || c == 0, "%s: REPAIR adds %zu, takes out %zu", typeId (b.type), b.repAdd.size(), b.repDel.size());
+            CHECK (fillsKept, "%s: REPAIR leaves the phrase-end fills alone", typeId (b.type));
+            // a muted lane isn't touched, and repairs on it don't come back
+            int ch = -1;
+            for (size_t i = 0; i < s.dropLanes.size(); ++i) if (s.dropLanes[i].role == Role::ClosedHat) ch = (int) i;
+            const int lane = isDropType (b.type) ? ch : BK_CHat;
+            setLaneMuted (s, bi, lane, true);
+            CHECK (countLane (generateBox (s, bi), lane) == 0, "%s: a muted lane stays silent after REPAIR", typeId (b.type));
+            setLaneMuted (s, bi, lane, false);
+            undoRepair (s, bi);
+            CHECK (generateBox (s, bi).size() == before.size(), "%s: UNDO REPAIR", typeId (b.type));
+        }
     }
     std::printf ("Your own patterns\n");
     {
