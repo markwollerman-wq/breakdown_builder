@@ -57,9 +57,9 @@ BoxType breakTypeForLength (int bars)
 
 static const char* kRoleNames[(int) Role::Count] = { "Kick", "Kick Thin", "Snare", "Clap", "Toms", "Closed Hat", "Open Hat", "Ride", "Ghost Snare", "Rim",
                                                      "Shaker", "Conga/Bongo", "Cowbell", "Tambourine", "Metal Hit", "Crash", "Impact", "Screech Stab",
-                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass", "Mid Bass", "Hardcore Stabs", "Screech Riser", "Rumble", "Acid", "Vocal", "Vocal Chop" };
+                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass", "Mid Bass", "Hardcore Stabs", "Screech Riser", "Rumble", "Acid", "Vocal", "Vocal Chop", "Kick Top" };
 static const char* kRoleIds[(int) Role::Count] = { "kick", "kickthin", "snare", "clap", "toms", "chat", "ohat", "ride", "ghost", "rim", "shaker", "conga",
-                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab", "scrriser", "rumble", "acid", "vocal", "vocalchop" };
+                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab", "scrriser", "rumble", "acid", "vocal", "vocalchop", "kicktop" };
 const char* roleName (Role r) { return kRoleNames[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 const char* roleId (Role r) { return kRoleIds[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 Role roleFromId (const std::string& s)
@@ -72,7 +72,7 @@ Role roleFromId (const std::string& s)
 Role breakLaneRole (int lane)
 {
     static const Role r[kNumBreakLanes] = { Role::Kick, Role::KickThin, Role::Snare, Role::Clap, Role::Toms, Role::ClosedHat, Role::OpenHat,
-                                           Role::Crash, Role::Riser, Role::RevCrash, Role::Downlifter };
+                                           Role::Crash, Role::Riser, Role::RevCrash, Role::Downlifter, Role::KickTop };
     return r[std::clamp (lane, 0, kNumBreakLanes - 1)];
 }
 const char* breakLaneName (int lane) { return roleName (breakLaneRole (lane)); }
@@ -147,7 +147,7 @@ void ensureKickLanes (std::vector<DropLane>& v)
         kickAt = 0;
     }
     // each missing lane goes right after the last lane that comes before it in this order
-    static const Role order[] = { Role::Kick, Role::KickSecondary, Role::KickThird, Role::KickRolling, Role::HardcoreStab, Role::Bass, Role::MidBass, Role::Rumble };
+    static const Role order[] = { Role::Kick, Role::KickSecondary, Role::KickThird, Role::KickRolling, Role::KickTop, Role::HardcoreStab, Role::Bass, Role::MidBass, Role::Rumble };   // Kick Top: the kick's top layer, right after the kicks
     for (int k = 1; k < (int) (sizeof (order) / sizeof (order[0])); ++k)
     {
         const Role r = order[k];
@@ -306,6 +306,7 @@ const std::vector<ParamDef>& paramsFor (BoxType t)
         knob ("swing", "Swing", 0, 60, 0, " %"),
         knob ("humanize", "Humanise", 0, 100, 20, " %"),
         choice ("hatStd", "Standard Closed Hat", kHatStd, 0),
+        choice ("kickTop", "Kick Top", { "Off", "Layer" }, 0),   // the kick's top layer on its own track, on every kick
     };
     static const std::vector<ParamDef> mixCheck {
         choice ("style", "Style", { "Hard Techno", "Industrial", "Hard Groove", "Schranz" }, 0),
@@ -345,6 +346,7 @@ const std::vector<ParamDef>& paramsFor (BoxType t)
     {
         v = withVocal (withAcid (v));
         v.push_back (choice ("replicate", "Replicate Track", kOnOff, 1));
+        v.push_back (choice ("kickTop", "Kick Top", { "Off", "Every beat", "Replaces kicks" }, 0));
         v.push_back (choice ("stabStyle", "Screech Stab Style", { "Shape", "Scatter" }, 0));
         v.push_back (choice ("srLen", "Screech Riser Length", { "2 bars", "4 bars", "6 bars", "8 bars" }, 2));
         v.push_back (choice ("srMute", "Drop-out Mutes Others", kOnOff, 1));

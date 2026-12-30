@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal binary")
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
 
-project(BreakdownBuilder VERSION 1.8.0)
+project(BreakdownBuilder VERSION 1.9.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,7 +37,7 @@ juce_generate_juce_header(BreakdownBuilder)
 target_sources(BreakdownBuilder PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/Model.cpp Source/Analyzer.cpp Source/Generator.cpp Source/Synth.cpp)
+    Source/Model.cpp Source/Analyzer.cpp Source/Generator.cpp Source/Synth.cpp Source/LaneCards.cpp)
 
 target_compile_definitions(BreakdownBuilder PUBLIC
     JUCE_WEB_BROWSER=0
@@ -53,7 +53,7 @@ option(BB_BUILD_TESTS "Build the BbTest tool" OFF)
 if(BB_BUILD_TESTS)
     juce_add_console_app(BbTest PRODUCT_NAME "BbTest")
     juce_generate_juce_header(BbTest)
-    target_sources(BbTest PRIVATE Tools/BbTest.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Model.cpp Source/Analyzer.cpp Source/Generator.cpp Source/Synth.cpp)
+    target_sources(BbTest PRIVATE Tools/BbTest.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Model.cpp Source/Analyzer.cpp Source/Generator.cpp Source/Synth.cpp Source/LaneCards.cpp)
     target_include_directories(BbTest PRIVATE Source)
     target_compile_definitions(BbTest PRIVATE
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0

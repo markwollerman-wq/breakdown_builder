@@ -800,6 +800,7 @@ void genDrop (Out& o, const Song& song, const Box& b, const Ctx& c)
             continue;
         }
         if (r == Role::VocalChop) continue;   // an empty lane for now
+        if (r == Role::KickTop) continue;     // layered on the kicks afterwards (Kick Top: Layer)
         if (r == Role::Vocal)
         {
             if (! b.include.count (lane.uid)) continue;
@@ -1110,6 +1111,12 @@ void genMixCheck (Out& o, const Song& song, const Box& b)
             continue;
         }
         if (r == Role::VocalChop) continue;   // an empty lane for now
+        if (r == Role::KickTop)
+        {
+            for (int bar = 0; bar < b.len; ++bar)
+                for (int k = 0; k < 4; ++k) o.add ((int) li, bar * 4.0 + k, 112, 0.25, lane.note);
+            continue;
+        }
         if (r == Role::Acid || r == Role::Vocal)
         {
             o.add ((int) li, 0.0, 104, b.len * 4.0 - 0.05, kBaseNote);   // your acid loop / vocal all through (C3: at its own pitch)
@@ -1624,6 +1631,8 @@ static void replicateLearned (Out& o, const Song& song, const Box& b)
             for (int j = 0; j < 4; ++j)
             {
                 const char c = song.kickBeats[(size_t) (g * 4 + j)];
+                const size_t q = (size_t) (g * 4 + j);
+                if (q < song.topBeats.size() && song.topBeats[q] == '1') { o.add (BK_KickTop, i * 4.0 + j, 112); continue; }   // the kick's top layer alone
                 if (thinBar && c >= '1') o.add (BK_KickThin, i * 4.0 + j, 108);
                 else if (c == '2') o.add (BK_Kick, i * 4.0 + j, 118);
             }
@@ -1747,6 +1756,45 @@ static void replicateLearnedExtras (Out& o, const Song& song, const Box& b)
     }
 }
 
+// Kick Top: drops "Layer" (the kick's top layer on its own track, on every kick); breakdowns "Every beat" (a top
+// kick on each beat no other kick plays, not in the pauses) or "Replaces kicks" (the box's kicks play as top kicks)
+static void applyKickTop (Out& o, const Song& song, const Box& b)
+{
+    const int mode = b.geti ("kickTop");
+    if (mode <= 0) return;
+    if (isDropType (b.type))
+    {
+        int top = -1;
+        for (int i = 0; i < (int) song.dropLanes.size(); ++i) if (song.dropLanes[(size_t) i].role == Role::KickTop && song.dropLanes[(size_t) i].enabled) top = i;
+        if (top < 0) return;
+        std::vector<Note> add;
+        for (auto& n : o.v)
+            if (n.lane >= 0 && n.lane < (int) song.dropLanes.size() && isKickRole (song.dropLanes[(size_t) n.lane].role))
+            {
+                Note x = n; x.lane = top; x.note = song.dropLanes[(size_t) top].note; x.vel = std::min (127, n.vel); x.len = 0.25;
+                add.push_back (x);
+            }
+        for (auto& x : add) o.v.push_back (x);
+        return;
+    }
+    if (! isBreak (b.type)) return;
+    if (mode == 2)
+    {
+        for (auto& n : o.v) if (n.lane == BK_Kick || n.lane == BK_KickThin) n.lane = BK_KickTop;
+        return;
+    }
+    for (int k = 0; k < b.len * 4; ++k)
+    {
+        bool kick = false, busy = false;
+        for (auto& n : o.v)
+        {
+            if (std::abs (n.beat - k) < 0.05 && (n.lane == BK_Kick || n.lane == BK_KickThin || n.lane == BK_KickTop)) kick = true;
+            if (n.lane != BK_Riser && n.lane != BK_RevCrash && n.lane != BK_Down && n.beat < k + 1.0 && n.beat + n.len > k - 0.5) busy = true;
+        }
+        if (! kick && busy) o.add (BK_KickTop, (double) k, 110);
+    }
+}
+
 // outros: Strip-down (the lanes leave in stages), Low-cut fade (everything stays, the low end fades and the kick
 // thins out), Kick out, hats ride (the hats carry the last bars) or Hard stop (everything to the end) - learned from
 // the track (Auto) or chosen
@@ -1855,6 +1903,7 @@ static std::vector<Note> generateRaw (const Song& song, int index, const GenOpti
     if (isBreak (b.type)) replicateLearned (o, song, b);
     if (isBreak (b.type)) genBreakExtras (o, song, index);
     if (isBreak (b.type)) replicateLearnedExtras (o, song, b);
+    applyKickTop (o, song, b);
     std::sort (o.v.begin(), o.v.end(), [] (const Note& x, const Note& y) { return x.beat < y.beat || (! (y.beat < x.beat) && x.lane < y.lane); });
     if (fillsOut != nullptr) *fillsOut = o.fills;
     return o.v;

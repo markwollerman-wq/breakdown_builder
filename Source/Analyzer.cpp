@@ -3,6 +3,7 @@
 #include <cmath>
 #include <numeric>
 #include <complex>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -454,6 +455,9 @@ void songFromAnalysis (Song& song, const Analysis& a)
     song.kickMap = a.kickMap;
     song.kickBeats.clear();
     for (int c : a.beatCodes) song.kickBeats += (char) ('0' + std::clamp (c, 0, 2));
+    song.topBeats.clear();
+    for (bool t : a.topKick) song.topBeats += t ? '1' : '0';
+    song.kickTopLayer = a.kickTopLayer;
     for (auto& g : a.boxes)
     {
         Box b;
@@ -634,7 +638,9 @@ void applyLearnedParts (Song& song, const Analysis& a)
             L.open = P.hatRing > 2.0;
             bool fullKick = false;
             for (int j = 0; j < 4; ++j) { const size_t q = (size_t) (b * 4 + j); fullKick = fullKick || (q < a.beatCodes.size() && a.beatCodes[q] == 2); }
-            L.gap = ! fullKick && P.sub < refSub - 12.0 && P.hat < refHat - 8.0;
+            int tops = 0;
+            for (int j = 0; j < 4; ++j) { const size_t q = (size_t) (b * 4 + j); tops += q < a.topKick.size() && a.topKick[q]; }
+            L.gap = ! fullKick && tops < 2 && P.sub < refSub - 12.0 && P.hat < refHat - 8.0;   // top kicks playing: not a pause
             // quiet low kicks: a low hit on every beat, clearly louder on the beat than between them
             {
                 int ones = 0;
@@ -676,6 +682,26 @@ void applyLearnedParts (Song& song, const Analysis& a)
                 }
                 b = e + 1;
             }
+    }
+    if (song.kickTopLayer)
+        for (auto& b : song.boxes) if (isDropType (b.type) && b.type != BoxType::MixCheck) b.set ("kickTop", 1);   // layer the top in the drops
+    // a low-passed stretch opening up: 4+ bars with almost no top end (30 dB under the drops), then the top end
+    // climbing back 15 dB+ over a bar or two (a low-pass filter opening)
+    song.filterOpens.clear();
+    {
+        std::vector<double> hv;
+        for (int b = 0; b < a.bars && b < (int) a.parts.size(); ++b) if (a.kickMap[(size_t) b] == 'K') hv.push_back (a.parts[(size_t) b].hat);
+        const double refH = hv.size() >= 4 ? percentile (hv, 0.5) : 0.0;
+        for (int b = 0; ! hv.empty() && b < a.bars && b < (int) a.parts.size();)
+        {
+            if (a.parts[(size_t) b].hat > refH - 30.0) { ++b; continue; }
+            int e = b;
+            while (e + 1 < a.bars && a.parts[(size_t) e + 1].hat <= refH - 30.0) ++e;
+            int open = -1;
+            for (int k = e + 1; k <= e + 2 && k < a.bars; ++k) if (a.parts[(size_t) k].hat >= a.parts[(size_t) e].hat + 15.0f) { open = k; break; }
+            if (e - b + 1 >= 4 && open > 0) song.filterOpens.push_back ({ b, open });
+            b = e + 1;
+        }
     }
     // ---- single hits for replicating breakdowns: claps, snares, toms, hardcore stabs (and the risers' bars)
     song.learnedHits.clear();
@@ -1190,26 +1216,83 @@ void transcribeHits (const std::vector<float>& mono, double sr, Analysis& A)
         }
         return false;
     };
+    // ---- top kicks: on the beat, the drop kick's body (300 Hz - 1 kHz) about as loud as in the drop, but no low end
+    // under it (20 dB+ below the drop kick's). Intros and breakdowns often run the kick's top layer on its own
+    {
+        const auto eBody = msEnvelope (filt (mono, sr, 300, 1000), sr);
+        const auto eSub = msEnvelope (filt (mono, sr, 30, 120), sr);
+        const int nBeats = nb * 4;
+        A.topKick.assign ((size_t) nBeats, false);
+        std::vector<float> body ((size_t) nBeats, -200.0f), low ((size_t) nBeats, -200.0f), rise ((size_t) nBeats, 0.0f);
+        for (int k = 0; k < nBeats; ++k)
+        {
+            const double t = t0 + (k + A.hitOffset) * beatSec;
+            const int m = (int) (t * 1000.0);
+            if (m - 30 < 0 || m + 130 >= (int) eBody.size() || m + 130 >= (int) eSub.size()) continue;
+            float pre = 200, bp = -200, lp = -200;
+            for (int i = m - 30; i < m - 8; ++i) pre = std::min (pre, eBody[(size_t) i]);
+            for (int i = m - 8; i < m + 40; ++i) bp = std::max (bp, eBody[(size_t) i]);
+            for (int i = m - 8; i < m + 130; ++i) lp = std::max (lp, eSub[(size_t) i]);   // a sub peaks late
+            body[(size_t) k] = bp; low[(size_t) k] = lp; rise[(size_t) k] = bp - pre;
+        }
+        std::vector<double> rb, rl;
+        for (int k = 0; k < nBeats && k < (int) A.beatCodes.size(); ++k)
+            if (A.beatCodes[(size_t) k] == 2 && k / 4 < (int) A.kickMap.size() && A.kickMap[(size_t) (k / 4)] == 'K') { rb.push_back (body[(size_t) k]); rl.push_back (low[(size_t) k]); }
+        if (rb.size() >= 16)
+        {
+            const double refBody = percentile (rb, 0.5), refLow = percentile (rl, 0.5);
+            std::vector<double> topBody;
+            std::vector<std::array<bool, 4>> is ((size_t) nb, { false, false, false, false });
+            std::vector<bool> barOk ((size_t) nb, false);
+            for (int b = 0; b < nb; ++b)
+            {
+                int c = 0;
+                for (int j = 0; j < 4; ++j)
+                {
+                    const int k = b * 4 + j;
+                    if (k < (int) A.beatCodes.size() && A.beatCodes[(size_t) k] == 2) continue;   // a full kick
+                    is[(size_t) b][(size_t) j] = body[(size_t) k] >= refBody - 6.0 && low[(size_t) k] <= refLow - 20.0 && rise[(size_t) k] >= 8.0f;
+                    c += is[(size_t) b][(size_t) j];
+                }
+                barOk[(size_t) b] = c >= 3;
+            }
+            // a beat: 3+ in the bar, and the bar next to it too (a top kick runs; a stray hit doesn't)
+            for (int b = 0; b < nb; ++b)
+            {
+                if (! barOk[(size_t) b] || ! ((b > 0 && barOk[(size_t) b - 1]) || (b + 1 < nb && barOk[(size_t) b + 1]))) continue;
+                for (int j = 0; j < 4; ++j) if (is[(size_t) b][(size_t) j]) { A.topKick[(size_t) (b * 4 + j)] = true; topBody.push_back (body[(size_t) (b * 4 + j)]); }
+            }
+            // 8+ bars of the same top as the drop kick (within 3 dB): the drop kick is that top with a sub under it
+            A.kickTopLayer = topBody.size() >= 32 && std::abs (percentile (topBody, 0.5) - refBody) <= 3.0;
+        }
+    }
     auto fullKickAt = [&] (double p)
     {
-        const long qb = std::lround (p);
-        return std::abs (p - (double) qb) < 0.06 && qb >= 0 && qb < (long) A.beatCodes.size() && A.beatCodes[(size_t) qb] == 2;
+        const int qb = (int) std::lround (p);
+        const double d = std::abs (p - (double) qb);
+        if (qb < 0) return false;
+        if (d < 0.06 && qb < (int) A.beatCodes.size() && A.beatCodes[(size_t) qb] == 2) return true;
+        return d < 0.13 && qb < (int) A.topKick.size() && A.topKick[(size_t) qb];   // a top kick's click lands in the clap band (its rise starts early)
     };
     // ---- claps: noisy bursts in the clap band (any position: on the beat, on 2 and 4, fills). Not on a full kick
     // (its click lands in the same band)
     {
         std::vector<std::vector<double>> at ((size_t) nb);
         std::vector<std::vector<int>> vel ((size_t) nb);
+        // loud enough to be a clap: within 18 dB of the track's loudest hits in the band (not a bass note's overtones)
+        std::vector<double> allPk;
+        for (auto& o : oClap) allPk.push_back (o.pk);
+        const double clapFloor = allPk.empty() ? -200.0 : percentile (allPk, 0.9) - 18.0;
         for (int b = 0; b < nb; ++b)
         {
             float strongMax = -200; int strong = 0;
-            for (auto& o : bClap[(size_t) b]) if (o.rise >= 7.0f && ! fullKickAt (pos (o))) { ++strong; strongMax = std::max (strongMax, o.pk); }
+            for (auto& o : bClap[(size_t) b]) if (o.rise >= 7.0f && o.pk >= clapFloor && ! fullKickAt (pos (o))) { ++strong; strongMax = std::max (strongMax, o.pk); }
             if (strong < 2) continue;
             for (auto& o : bClap[(size_t) b])
             {
                 const double p = pos (o);
                 if (fullKickAt (p)) continue;
-                const bool ok = (o.rise >= 7.0f && o.pk >= strongMax - 9.0f) || (o.rise >= 4.0f && o.pk >= strongMax - 6.0f && near (oSnr, p, 0.06, 4.0));
+                const bool ok = o.pk >= clapFloor && ((o.rise >= 7.0f && o.pk >= strongMax - 9.0f) || (o.rise >= 4.0f && o.pk >= strongMax - 6.0f && near (oSnr, p, 0.06, 4.0)));
                 if (ok) { at[(size_t) b].push_back (q (p, 0.125)); vel[(size_t) b].push_back (o.rise >= 7.0f ? 112 : 96); }
             }
         }

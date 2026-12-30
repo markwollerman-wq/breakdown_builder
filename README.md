@@ -113,6 +113,18 @@ When the plugin learns a track it sets every box up to match it - automatically;
 - **Acid:** the Acid lane IN where the acid plays (from the bar it starts to the bar it ends). The detector compares each bar with the track's own drops (filled 16ths, changing notes, a sawtooth harmonic ladder); because it loses the acid while it climbs out, an acid that ends near a breakdown carries 4 bars into it and hands over to screech stabs. Tested on Bounce Back (acid 89-152 found as 88-152) and Restricted (no acid, none found); check it on your tracks.
 - **Outro:** its type (Low-cut fade, Strip-down, Kick out with hats riding, Hard stop), where the kick stops and where the low end fades. A fading tail of the last drop moves into the outro.
 
+## Kick Top
+
+The kick's click and body with no low end, on its own lane (right after Kick Thin, track 6 of 33).
+- **Learned:** a hit on the beat with the drop kick's body (300 Hz-1 kHz) about as loud, but 20 dB+ less below 120 Hz, 3+ beats a bar over 2+ bars. Those beats play on Kick Top in breakdowns and intros, and they are never taken for pauses or claps.
+- **Layered kicks:** when 8+ bars of top kicks match the drop kick's top, the drop kick is that top with a sub under it, so drops get **Kick Top: Layer** (Kick Top on every kick).
+- **From scratch:** breakdowns have **Kick Top: Off / Every beat / Replaces kicks**; drops have **Kick Top: Off / Layer**.
+- Tested on The Age Of Love (Charlotte de Witte & Enrico Sangiuliano remix): top kicks on 59 of 60 beats in bars 1-15, layered in the drop; none found in Restricted, Tunnel Vision or Crowd Operator.
+
+## Lane cards
+
+Click the **(i)** at the start of any lane for its card: what the lane is for, what sound to load, an **Ableton stock device chain with settings** (EQ Eight, Saturator, Roar, Glue Compressor, Auto Filter, Hybrid Reverb...), routing (group, sidechain from the kick, sends), and **what was learned from your track**: the key for pitched lanes, delay times at the tempo, the top kick's high-pass point, a low-passed stretch that opens up (Auto Filter automation with bar numbers). **COPY CARD** copies it.
+
 ## REPAIR
 
 The **REPAIR** button (top right of the lane panel, on breakdowns and drops) makes each lane's groove solid when the copying missed something or the engine played a stray hit:
@@ -165,7 +177,7 @@ A breakdown box lists every track, in the same order as the drops. The breakdown
 - **Drops drag: This section** (bottom right): drop boxes drag just the selected box instead, as a clip covering only its bars, like a breakdown, with the same notes as that part of the whole-song clip. Drop it at the box's first bar (shown in the plugin). DRAG ALL LANES then gives all lanes of just that box, and it works on the mix check too. Handy for re-dicing one drop: drop the new section over the old one.
 - **Breakdown boxes:** each lane drags out just that breakdown, as its own clip covering only the breakdown's bars. Drop it at the breakdown's first bar (shown in the plugin) **onto the same track as that sound's drop clip**: the drop clips leave a gap there, so it fills the gap and nothing is overwritten.
 - **DRAG ALL LANES:** every lane in one multi-track MIDI file. It's the whole song (drops only, from bar 1) on a drop box, or this breakdown (at its bar) on a breakdown box.
-- **Every multi-track file has the same tracks in the same order**, blank where a box has nothing: every enabled drop lane in the lane manager's order (the four kick lanes first, then Kick Thin, Hardcore Stabs, Bass, Mid Bass and Rumble), then the breakdown-only sounds (Riser, Reverse Crash, Downlifter): 32 tracks by default (Screech Riser, Acid, Vocal Chop and Vocal after Screech Stab). So the breakdown's kick lands on the kick track of the next drop, its snare on the Snare track, and so on. A breakdown note on a drop lane's track uses that lane's MIDI note. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
+- **Every multi-track file has the same tracks in the same order**, blank where a box has nothing: every enabled drop lane in the lane manager's order (the four kick lanes first, then Kick Thin, Hardcore Stabs, Bass, Mid Bass and Rumble), then the breakdown-only sounds (Riser, Reverse Crash, Downlifter): 33 tracks by default (Kick Top after Kick Thin; Screech Riser, Acid, Vocal Chop and Vocal after Screech Stab). So the breakdown's kick lands on the kick track of the next drop, its snare on the Snare track, and so on. A breakdown note on a drop lane's track uses that lane's MIDI note. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
 - **Empty lanes (bottom right):** Ableton skips tracks with no notes when you drag in a multi-track file, which would shift every lane below. So every empty lane gets a keep-alive and arrives as its own clip:
   - **Silent message** (default): one controller message that does nothing (CC 20). Empty lanes arrive as empty clips, with no sound.
   - **Tiny note:** if lanes still shift with the silent message, choose this. Each empty lane gets one note on the lowest key (C-2) at velocity 1, one tick long.
@@ -225,6 +237,7 @@ Plugin tests: add `-DBB_BUILD_TESTS=ON`, then run `BbTest out full_track.wav [8b
 
 ## Versions
 
+- **v1.9.0:** Kick Top lane (learned top kicks, layered drops, breakdown options), 33 tracks. Lane cards with Ableton stock devices, settings, routing and what was learned. Claps need to be loud enough (a bass note's overtones aren't claps). Filter openings learned.
 - **v1.8.0:** Breakdown copying hears more: claps anywhere, toms, thin kicks under "no kick" bars, hardcore stabs (no more fake kicks), the riser, and the screech riser's notes (exact pitches, rhythm). REPAIR button (Fill Gaps / Straighten, outlined and faint highlights, undo). Answer-key tests against the producer's MIDI.
 - **v1.7.2:** New Vocal Chop lane above Vocal (empty for now). 32 tracks.
 - **v1.7.1:** Your own patterns: drag a MIDI file onto a lane and it plays wherever that lane plays (fills kept, partly played bars respected), in this box, all drops, all breakdowns or both. Pattern Humanise (Off / Velocity / Velocity + Timing, smart default). USR marker, pattern library.

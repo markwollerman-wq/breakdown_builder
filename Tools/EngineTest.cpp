@@ -3,6 +3,7 @@
 // ./EngineTest [full_track.wav] [8bar_clip.wav] [40bar_clip.wav]   (the WAVs are optional)
 #include "Analyzer.h"
 #include "Generator.h"
+#include "LaneCards.h"
 #include "Synth.h"
 #include "WavIO.h"
 #include <cstdio>
@@ -696,7 +697,7 @@ int main (int argc, char** argv)
                 const auto order = breakRowOrder (ls);
                 int hcRow = -1, extras = 0;
                 for (size_t i = 0; i < order.size(); ++i) { if (order[i] == kNumBreakLanes + hc) hcRow = (int) i; extras += order[i] >= kNumBreakLanes; }
-                CHECK (order[0] == BK_Kick && order[1] == BK_KickThin && hcRow == 2 && extras > 8, "breakdown rows: kick, kick thin, Hardcore Stabs, ... (%zu rows, %d extra)", order.size(), extras);
+                CHECK (order[0] == BK_Kick && order[1] == BK_KickThin && order[2] == BK_KickTop && hcRow == 3 && extras > 8, "breakdown rows: kick, kick thin, kick top, Hardcore Stabs, ... (%zu rows, %d extra)", order.size(), extras);
                 int mini = -1, fullB = -1;
                 for (int i = 0; i < (int) ls.boxes.size(); ++i)
                 {
@@ -1018,18 +1019,18 @@ int main (int argc, char** argv)
             old[0].name = "Kick";
             ensureKickLanes (old);
             CHECK (old.size() == defaultDropLanes().size() && old[0].name == "Kick Primary" && old[1].role == Role::KickSecondary && old[3].role == Role::KickRolling
-                   && old[4].role == Role::HardcoreStab && old[5].role == Role::Bass && old[6].role == Role::MidBass && old[5].note == 36 && old[6].note == 48,
+                   && old[4].role == Role::KickTop && old[5].role == Role::HardcoreStab && old[6].role == Role::Bass && old[7].role == Role::MidBass && old[6].note == 36 && old[7].note == 48,
                    "v1.2 lane lists get the kick, Hardcore Stabs and bass lanes");
             // a v1.3.0 list (kicks, no bass) gets the bass lanes right under the kicks
             std::vector<DropLane> v130;
             for (auto& l : defaultDropLanes()) if (! isBassRole (l.role) && l.role != Role::HardcoreStab && l.role != Role::Rumble && l.role != Role::ScreechRiser) v130.push_back (l);
             ensureKickLanes (v130);
-            CHECK (v130.size() == defaultDropLanes().size() && v130[4].role == Role::HardcoreStab && v130[5].role == Role::Bass && v130[6].role == Role::MidBass && v130[7].role == Role::Rumble && v130[8].role == Role::ClosedHat,
+            CHECK (v130.size() == defaultDropLanes().size() && v130[4].role == Role::KickTop && v130[5].role == Role::HardcoreStab && v130[6].role == Role::Bass && v130[7].role == Role::MidBass && v130[8].role == Role::Rumble && v130[9].role == Role::ClosedHat,
                    "v1.3.0 lane lists get Hardcore Stabs, Bass and Mid Bass under the kicks");
             std::vector<DropLane> v131;
             for (auto& l : defaultDropLanes()) if (l.role != Role::HardcoreStab && l.role != Role::Rumble && l.role != Role::ScreechRiser) v131.push_back (l);
             ensureKickLanes (v131);
-            CHECK (v131[4].role == Role::HardcoreStab && v131[5].role == Role::Bass, "v1.3.1 lane lists get Hardcore Stabs between the kicks and the bass");
+            CHECK (v131[4].role == Role::KickTop && v131[5].role == Role::HardcoreStab && v131[6].role == Role::Bass, "v1.3.1 lane lists get Hardcore Stabs between the kicks and the bass");
             {
                 int stabAt = -1, srAt = -1;
                 for (int i = 0; i < (int) v131.size(); ++i) { if (v131[(size_t) i].role == Role::Stab) stabAt = i; if (v131[(size_t) i].role == Role::ScreechRiser) srAt = i; }
@@ -1329,6 +1330,62 @@ int main (int argc, char** argv)
         int dropVocal = 0, n = 0;
         for (int b2 = 42; b2 <= 56; ++b2) { dropVocal += v (b2); ++n; }
         CHECK (dropVocal <= 2, "Crowd Operator: no vocals found in the drop at 42-56 (%d)", dropVocal);
+    }
+    if (argc > 8)
+    {
+        // The Age Of Love (Charlotte de Witte & Enrico Sangiuliano remix), intro + first drop: top kicks (the drop kick's
+        // click and body, no low end) on every beat in bars 1-15, layered over the sub in the drop
+        WavData w;
+        CHECK (readWav (argv[8], w), "read The Age Of Love");
+        auto a = analyseTrack (w.mono, w.sr);
+        Song song;
+        song.mode = Mode::File;
+        songFromAnalysis (song, a);
+        int tops = 0, gaps = 0;
+        for (int k = 0; k < 15 * 4; ++k) tops += k < (int) song.topBeats.size() && song.topBeats[(size_t) k] == '1';
+        for (int b2 = 0; b2 < 15; ++b2) gaps += song.learned[(size_t) b2].gap;
+        CHECK (tops >= 56 && song.kickTopLayer && gaps <= 1, "The Age Of Love: top kicks on %d of 60 beats in bars 1-15 (no pauses: %d), the drop kick layered (%d)", tops, gaps, (int) song.kickTopLayer);
+        const int ib = song.boxAtBar (0);
+        const auto iv = generateBox (song, ib);
+        int top = 0, kicks = 0, claps = 0;
+        for (auto& n : iv)
+        {
+            const double at = n.beat + song.boxes[(size_t) ib].start * 4.0;
+            if (at >= 15 * 4 - 1e-6) continue;
+            top += n.lane == BK_KickTop; kicks += n.lane == BK_Kick || n.lane == BK_KickThin; claps += n.lane == BK_Clap;
+        }
+        CHECK (isBreak (song.boxes[(size_t) ib].type) && top >= 56 && kicks == 0 && claps == 0, "The Age Of Love intro: %d top kicks, %d other kicks, %d claps (their click isn't a clap)", top, kicks, claps);
+        const int db = song.boxAtBar (20);
+        int kt = -1;
+        for (size_t i = 0; i < song.dropLanes.size(); ++i) if (song.dropLanes[i].role == Role::KickTop) kt = (int) i;
+        int dk = 0, dt = 0;
+        for (auto& n : generateBox (song, db)) { dk += n.lane >= 0 && n.lane < (int) song.dropLanes.size() && isKickRole (song.dropLanes[(size_t) n.lane].role); dt += n.lane == kt; }
+        CHECK (isDropType (song.boxes[(size_t) db].type) && song.boxes[(size_t) db].geti ("kickTop") == 1 && dk > 0 && dt == dk, "The Age Of Love drop: Kick Top layered on every kick (%d of %d)", dt, dk);
+        // lane cards: stock devices with settings, and what was learned from this track
+        {
+            const std::string top = laneCard (song, db, kt);
+            int bass = -1;
+            for (size_t i = 0; i < song.dropLanes.size(); ++i) if (song.dropLanes[i].role == Role::Bass) bass = (int) i;
+            const std::string bc = laneCard (song, db, bass), ic = laneCard (song, ib, BK_KickTop);
+            CHECK (top.find ("EQ Eight") != std::string::npos && top.find ("130 Hz") != std::string::npos && top.find ("layered") != std::string::npos, "Kick Top card: EQ Eight high-pass at 130 Hz, learned: layered on the drop kicks");
+            CHECK (bc.find ("Sidechain from the kick") != std::string::npos && bc.find (keyName (song.key, song.scale)) != std::string::npos, "Bass card: sidechain from the kick, in the track's key (%s)", keyName (song.key, song.scale).c_str());
+            CHECK (! song.filterOpens.empty() && song.filterOpens[0].first == 0 && song.filterOpens[0].second == 14 && ic.find ("open up at bar 15") != std::string::npos,
+                   "The Age Of Love: the low-passed intro opens at bar 15 (on the card: Auto Filter)");
+            int n = 0;
+            for (int l = 0; l < (int) song.dropLanes.size(); ++l) n += ! laneCard (song, db, l).empty();
+            for (int l = 0; l < numBreakRows (song); ++l) n += ! laneCard (song, ib, l).empty();
+            CHECK (n == (int) song.dropLanes.size() + numBreakRows (song), "every lane has a card (%d)", n);
+        }
+        // the earlier tracks have no top kicks (their results stay as they were)
+        for (int t : { 1, 6, 7 })
+        {
+            WavData w2;
+            if (! readWav (argv[t], w2)) continue;
+            auto a2 = analyseTrack (w2.mono, w2.sr);
+            int n2 = 0;
+            for (bool x : a2.topKick) n2 += x;
+            CHECK (n2 == 0 && ! a2.kickTopLayer, "%s: no top kicks (%d)", t == 1 ? "Restricted" : t == 6 ? "Tunnel Vision" : "Crowd Operator", n2);
+        }
     }
     {
         // Vocal Chop: right above Vocal, an empty lane for now (drops, breakdowns, mix check)

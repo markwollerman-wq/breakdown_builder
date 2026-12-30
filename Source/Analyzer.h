@@ -52,6 +52,8 @@ struct Analysis
     std::vector<Hit> hits;
     std::vector<std::pair<int, int>> risers;  // bars (0-based, inclusive) where a riser climbs
     double hitOffset = 0;                     // where the hits' attacks sit against the beat grid (beats)
+    std::vector<bool> topKick;                // per beat: a top kick (the drop kick's click and body, no low end)
+    bool kickTopLayer = false;                // the drop kick is the top kick with a sub layered under it
     // the screech band every 16th: its pitch (MIDI, -1 none), how clearly pitched, level (dB), a new attack
     std::vector<int> scrPitch;
     std::vector<float> scrProm, scrLvl;

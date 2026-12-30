@@ -327,6 +327,7 @@ void Sounds::build (double sampleRate, double bpm, double revCrashBeats)
     auto set = [&] (Role r, SampleRef x) { s[(size_t) r] = std::move (x); };
     set (Role::Kick, kick (sr, false));
     set (Role::KickThin, kick (sr, true));
+    set (Role::KickTop, kick (sr, true, 60.0, 220.0, 11.0, 2.4, 0.3));   // click and body, no low end
     set (Role::KickSecondary, kick (sr, false, 54.0, 170.0, 8.0, 2.2, 0.4));    // a different, tighter kick
     set (Role::KickThird, kick (sr, false, 46.0, 210.0, 5.5, 3.0, 0.5));        // harder, more driven
     set (Role::KickRolling, kick (sr, false, 62.0, 120.0, 18.0, 1.8, 0.18));    // short rolling hits

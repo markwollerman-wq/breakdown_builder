@@ -978,6 +978,14 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     st.setProperty ("songStartBar", song.songStartBar, nullptr);
     st.setProperty ("kickMap", juce::String (song.kickMap), nullptr);
     st.setProperty ("kickBeats", juce::String (song.kickBeats), nullptr);
+    st.setProperty ("topBeats", juce::String (song.topBeats), nullptr);
+    st.setProperty ("kickTopLayer", song.kickTopLayer, nullptr);
+    {
+        juce::String fo;
+        for (auto& f : song.filterOpens) fo << f.first << "-" << f.second << ";";
+        st.setProperty ("filterOpens", fo, nullptr);
+    }
+    st.setProperty ("breakLanes", bb::kNumBreakLanes, nullptr);
     {
         // what each learned bar plays: snare and hat steps (hex) and the flags
         juce::String lb;
@@ -1150,6 +1158,10 @@ void BbProcessor::setStateInformation (const void* data, int size)
     s.songStartBar = st.getProperty ("songStartBar", 1);
     s.kickMap = st.getProperty ("kickMap").toString().toStdString();
     s.kickBeats = st.getProperty ("kickBeats").toString().toStdString();
+    s.topBeats = st.getProperty ("topBeats").toString().toStdString();
+    s.kickTopLayer = (bool) st.getProperty ("kickTopLayer", false);
+    for (auto& tok : juce::StringArray::fromTokens (st.getProperty ("filterOpens").toString(), ";", ""))
+        if (tok.contains ("-")) s.filterOpens.push_back ({ tok.upToFirstOccurrenceOf ("-", false, false).getIntValue(), tok.fromFirstOccurrenceOf ("-", false, false).getIntValue() });
     {
         const auto lb = st.getProperty ("learnedBars").toString();
         const int w = (int) st.getProperty ("learnedBarsW", 9) == 10 ? 10 : 9;   // sets from before v1.8 have no Kick Thin flag
@@ -1262,6 +1274,15 @@ void BbProcessor::setStateInformation (const void* data, int size)
             s.dropLanes.push_back (l);
         }
         if ((int) lanes.getProperty ("kickLanes", 0) < 3) bb::ensureKickLanes (s.dropLanes);   // saved before v1.4.0
+    }
+    {
+        // sets from before Kick Top (11 breakdown lanes): a breakdown's IN-lane rows move up one
+        const int oldLanes = (int) st.getProperty ("breakLanes", 11);
+        if (oldLanes < bb::kNumBreakLanes)
+            for (auto& b : s.boxes)
+                if (bb::isBreak (b.type))
+                    for (auto* v : { &b.repAdd, &b.repDel })
+                        for (auto& n : *v) if (n.lane >= oldLanes) n.lane += bb::kNumBreakLanes - oldLanes;
     }
     for (auto x : st.getChildWithName ("Patterns"))
     {

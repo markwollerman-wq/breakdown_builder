@@ -1,5 +1,6 @@
 // Breakdown Builder (WOLLER) - editor.
 #include "PluginEditor.h"
+#include "LaneCards.h"
 
 using namespace woller;
 
@@ -533,7 +534,7 @@ void LaneGrid::rebuild()
             };
             addAndMakeVisible (*r.stdBtn);
             const auto role = proc.song.dropLanes[(size_t) lane].role;
-            if (! bb::isKickRole (role) && ! bb::isBassRole (role) && proc.song.boxes[(size_t) boxIndex].type != bb::BoxType::MixCheck)
+            if (! bb::isKickRole (role) && role != bb::Role::KickTop && ! bb::isBassRole (role) && proc.song.boxes[(size_t) boxIndex].type != bb::BoxType::MixCheck)
             {
                 r.inBtn = std::make_unique<juce::TextButton> ("IN");
                 r.inBtn->setTooltip ("Include: this lane plays in this section from bar 1, whatever the energy or build-up (and right to the end of an outro). M still mutes it. Click the lane name to set it for every drop");
@@ -744,16 +745,27 @@ void LaneGrid::paint (juce::Graphics& g)
         g.setColour (custom ? red.brighter (0.5f) : text);
         g.setFont (wfont (juce::jmin (13.0f, (float) r.getHeight() * 0.48f), true));
         const auto smp = proc.laneSampleName (row.key);
-        const int textW = nameW - 6 * (juce::jlimit (14, 24, r.getHeight() - 4) + 4) - 80;
+        const int textW = nameW - 6 * (juce::jlimit (14, 24, r.getHeight() - 4) + 4) - 68;   // (the (i) takes the first 15 px)
+        {
+            // (i): the lane's card
+            const float d = juce::jmin (13.0f, (float) r.getHeight() - 6.0f);
+            const juce::Rectangle<float> ic ((float) r.getX() + 4.0f, (float) r.getCentreY() - d / 2.0f, d, d);
+            g.setColour (grey);
+            g.drawEllipse (ic, 1.0f);
+            g.setFont (wfont (d * 0.75f, true));
+            g.drawText ("i", ic, juce::Justification::centred);
+            g.setColour (custom ? red.brighter (0.5f) : text);
+            g.setFont (wfont (juce::jmin (13.0f, (float) r.getHeight() * 0.48f), true));
+        }
         if (smp.isNotEmpty() && r.getHeight() >= 26)
         {
-            g.drawFittedText (row.name, r.withWidth (textW).withTrimmedLeft (6).withHeight (r.getHeight() / 2 + 2), juce::Justification::bottomLeft, 1);
+            g.drawFittedText (row.name, r.withWidth (textW).withTrimmedLeft (21).withHeight (r.getHeight() / 2 + 2), juce::Justification::bottomLeft, 1);
             g.setColour (red.brighter (0.3f));
             g.setFont (wfont (10.0f));
-            g.drawFittedText (smp, r.withWidth (textW).withTrimmedLeft (6).withTrimmedTop (r.getHeight() / 2 + 1), juce::Justification::topLeft, 1);
+            g.drawFittedText (smp, r.withWidth (textW).withTrimmedLeft (21).withTrimmedTop (r.getHeight() / 2 + 1), juce::Justification::topLeft, 1);
         }
         else
-            g.drawFittedText (row.name + (smp.isNotEmpty() ? " *" : "") + (custom ? " " + juce::String::charToString ((juce::juce_wchar) 0x2022) : juce::String()), r.withWidth (textW).withTrimmedLeft (6), juce::Justification::centredLeft, 1);
+            g.drawFittedText (row.name + (smp.isNotEmpty() ? " *" : "") + (custom ? " " + juce::String::charToString ((juce::juce_wchar) 0x2022) : juce::String()), r.withWidth (textW).withTrimmedLeft (21), juce::Justification::centredLeft, 1);
         // bars
         g.setColour (line);
         for (int bar = 0; bar <= b.len; ++bar) g.drawVerticalLine ((int) bx (bar * 4.0), (float) r.getY(), (float) r.getBottom());
@@ -797,9 +809,53 @@ void LaneGrid::paint (juce::Graphics& g)
     }
 }
 
+namespace
+{
+// a lane's card: read it, copy it
+class LaneCardView : public juce::Component
+{
+public:
+    explicit LaneCardView (const juce::String& text)
+    {
+        ed.setMultiLine (true);
+        ed.setReadOnly (true);
+        ed.setScrollbarsShown (true);
+        ed.setCaretVisible (false);
+        ed.setFont (wfont (12.5f));
+        ed.setColour (juce::TextEditor::backgroundColourId, bg);
+        ed.setColour (juce::TextEditor::textColourId, text2());
+        ed.setColour (juce::TextEditor::outlineColourId, line);
+        ed.setText (text, false);
+        ed.moveCaretToTop (false);
+        copy.onClick = [text, this] { juce::SystemClipboard::copyTextToClipboard (text); copy.setButtonText ("COPIED"); };
+        addAndMakeVisible (ed);
+        addAndMakeVisible (copy);
+        setSize (500, 460);
+    }
+    void resized() override
+    {
+        ed.setBounds (getLocalBounds().withTrimmedBottom (36));
+        copy.setBounds (getWidth() - 110, getHeight() - 30, 110, 26);
+    }
+private:
+    static juce::Colour text2() { return juce::Colour (0xffe8e8e8); }
+    juce::TextEditor ed;
+    juce::TextButton copy { "COPY CARD" };
+};
+}
+
 void LaneGrid::mouseDown (const juce::MouseEvent& e)
 {
     const int i = rowAt (e.y);
+    if (i >= 0 && e.x < 20 && ! e.mods.isPopupMenu())
+    {
+        // the (i) at the start of a lane: its card
+        const auto txt = bb::laneCard (proc.song, boxIndex, rows[(size_t) i].lane);
+        if (txt.empty()) return;
+        auto r = rowBounds (i).withWidth (20);
+        juce::CallOutBox::launchAsynchronously (std::make_unique<LaneCardView> (juce::String (txt)), r, this);
+        return;
+    }
     if (i < 0 || e.x >= nameW - 190) return;
     if (e.mods.isPopupMenu()) { laneMenu (i); return; }
     // click a lane name: pick it for the lane panel (click again to let go)
