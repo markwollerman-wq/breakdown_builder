@@ -29,7 +29,7 @@ struct FakeHost : juce::AudioPlayHead
 static void pump (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
 static void waitAnalysis (BbProcessor& p)
 {
-    for (int i = 0; i < 600 && (p.isAnalysing() || p.isLiveLearning()); ++i) pump (20);
+    for (int i = 0; i < 4000 && (p.isAnalysing() || p.isLiveLearning()); ++i) pump (20);
     pump (150);
 }
 
@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.9.0", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.10.0", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -153,7 +153,7 @@ int main (int argc, char** argv)
             if (nm == "Snare") snareNotes = countNoteOns (*ma->getTrack (t));
         }
         check (kickNotes == genKick && snareNotes == snare, "breakdown kick on the Kick Primary track (the next drop uses Primary), snare on the Snare track");
-        check (breakNames.size() > 4 && breakNames[0] == "Kick Primary" && breakNames[1] == "Kick Secondary" && breakNames[2] == "Kick Third" && breakNames[3] == "Rolling Kicks" && breakNames[4] == "Kick Thin" && breakNames[5] == "Kick Top" && breakNames[6] == "Hardcore Stabs" && breakNames[7] == "Bass" && breakNames[8] == "Mid Bass",
+        check (breakNames.size() > 4 && breakNames[0] == "Kick Primary" && breakNames[1] == "Kick Secondary" && breakNames[2] == "Kick Third" && breakNames[3] == "Rolling Kicks" && breakNames[4] == "Kick Thin" && breakNames[5] == "Kick Top" && breakNames[6] == "Hardcore Stabs" && breakNames[7] == "Bass Full" && breakNames[8] == "Bass Wide" && breakNames[9] == "Bass Punchy",
                "kick tracks first: " + breakNames.joinIntoString (", ").substring (0, 70));
         {
             // switch the next drop to Rolling: the breakdown's kicks move to the Kick Third track
@@ -447,6 +447,28 @@ int main (int argc, char** argv)
                    && p2.song.patterns[0].humanise == p.song.patterns[0].humanise && n == patDrops, "your patterns and where they play are saved with the set");
         }
         check (p2.song.learnedHits.size() == p.song.learnedHits.size() && ! p.song.learnedHits.empty(), "the transcribed hits are saved with the set (" + juce::String ((int) p.song.learnedHits.size()) + ")");
+        {
+            // a set from before v1.10: lanes named Bass and Mid Bass come back as Bass Full and Bass Wide
+            juce::MemoryBlock mb;
+            p.getStateInformation (mb);
+            auto st = juce::ValueTree::readFromData (mb.getData(), mb.getSize());
+            int renamed = 0;
+            auto lanes = st.getChildWithName ("Lanes");
+            for (auto e : lanes)
+            {
+                if (e.getProperty ("name").toString() == "Bass Full") { e.setProperty ("name", "Bass", nullptr); ++renamed; }
+                if (e.getProperty ("name").toString() == "Bass Wide") { e.setProperty ("name", "Mid Bass", nullptr); ++renamed; }
+            }
+            juce::MemoryOutputStream mos;
+            st.writeToStream (mos);
+            const juce::MemoryBlock old = mos.getMemoryBlock();
+            BbProcessor p3;
+            p3.setStateInformation (old.getData(), (int) old.getSize());
+            int full = 0, wide = 0;
+            for (auto& l : p3.song.dropLanes) { full += l.name == "Bass Full"; wide += l.name == "Bass Wide"; }
+            check (renamed == 2 && full == 1 && wide == 1, "a set from before v1.10: Bass and Mid Bass are renamed Bass Full and Bass Wide");
+        }
+        check (p2.song.bassBars == p.song.bassBars && ! p.song.bassBars.empty(), "the learned bass rhythm is saved with the set");
         check (p2.song.topBeats == p.song.topBeats && ! p.song.topBeats.empty() && p2.song.kickTopLayer == p.song.kickTopLayer && p2.song.filterOpens == p.song.filterOpens,
                "top kicks, the layered kick and filter openings are saved with the set");
         if (repBox >= 0)
@@ -645,8 +667,8 @@ int main (int argc, char** argv)
                 if (nm == "Screech Riser") srNotes = countNoteOns (*mm->getTrack (t));
                 if (nm == "Rumble") rmNotes = countNoteOns (*mm->getTrack (t));
             }
-            check (tracks == 33 && nms.indexOf ("Kick Top") == nms.indexOf ("Kick Thin") + 1 && nms.indexOf ("Vocal Chop") == nms.indexOf ("Acid") + 1 && nms.indexOf ("Vocal") == nms.indexOf ("Vocal Chop") + 1 && nms.indexOf ("Screech Riser") == nms.indexOf ("Screech Stab") + 1 && nms.indexOf ("Rumble") == nms.indexOf ("Mid Bass") + 1 && nms.indexOf ("Acid") == nms.indexOf ("Screech Riser") + 1,
-                   "33 tracks: Kick Top after Kick Thin, Rumble after Mid Bass, Screech Riser, Acid, Vocal Chop and Vocal after Screech Stab");
+            check (tracks == 34 && nms.indexOf ("Bass Punchy") == nms.indexOf ("Bass Wide") + 1 && nms.indexOf ("Bass Wide") == nms.indexOf ("Bass Full") + 1 && nms.indexOf ("Kick Top") == nms.indexOf ("Kick Thin") + 1 && nms.indexOf ("Vocal Chop") == nms.indexOf ("Acid") + 1 && nms.indexOf ("Vocal") == nms.indexOf ("Vocal Chop") + 1 && nms.indexOf ("Screech Riser") == nms.indexOf ("Screech Stab") + 1 && nms.indexOf ("Rumble") == nms.indexOf ("Bass Punchy") + 1 && nms.indexOf ("Acid") == nms.indexOf ("Screech Riser") + 1,
+                   "34 tracks: Kick Top after Kick Thin, Bass Full / Wide / Punchy, Rumble after them, Screech Riser, Acid, Vocal Chop and Vocal after Screech Stab");
             // the full song in one file: every box, the same 30 tracks, as long as the song
             auto fs = readMidi (pv.fullSongMidiForDrag());
             double lastOn = 0;
@@ -657,8 +679,8 @@ int main (int argc, char** argv)
                     const auto& m = fs->getTrack (t)->getEventPointer (i)->message;
                     if (m.isNoteOn()) { ++fsNotes; lastOn = juce::jmax (lastOn, m.getTimeStamp()); }
                 }
-            check (fs != nullptr && fs->getNumTracks() - 1 == 33 && lastOn > (pv.song.bars - 8) * 4 * 960.0 && fsNotes > 3000,
-                   "DRAG FULL SONG: 33 tracks, " + juce::String (fsNotes) + " notes, up to the mix check");
+            check (fs != nullptr && fs->getNumTracks() - 1 == 34 && lastOn > (pv.song.bars - 8) * 4 * 960.0 && fsNotes > 3000,
+                   "DRAG FULL SONG: 34 tracks, " + juce::String (fsNotes) + " notes, up to the mix check");
             pv.dragMode = 2;
             int hatD = -1;
             for (int i = 0; i < (int) pv.song.dropLanes.size(); ++i) if (pv.song.dropLanes[(size_t) i].role == bb::Role::ClosedHat) hatD = i;

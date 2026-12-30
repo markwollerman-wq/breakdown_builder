@@ -113,6 +113,14 @@ When the plugin learns a track it sets every box up to match it - automatically;
 - **Acid:** the Acid lane IN where the acid plays (from the bar it starts to the bar it ends). The detector compares each bar with the track's own drops (filled 16ths, changing notes, a sawtooth harmonic ladder); because it loses the acid while it climbs out, an acid that ends near a breakdown carries 4 bars into it and hands over to screech stabs. Tested on Bounce Back (acid 89-152 found as 88-152) and Restricted (no acid, none found); check it on your tracks.
 - **Outro:** its type (Low-cut fade, Strip-down, Kick out with hats riding, Hard stop), where the kick stops and where the low end fades. A fading tail of the last drop moves into the outro.
 
+## Bass layers (Bass Full / Bass Wide / Bass Punchy)
+
+A layered roller is three bass sounds on the same notes. **Bass Full** (was Bass) carries the bite and growl, **Bass Wide** (was Mid Bass) the body and width, **Bass Punchy** (new) the tight punch between the kicks. Older sets are renamed automatically.
+- **Learned:** the bass rhythm bar by bar from the attacks in 100-300 Hz on the e, & and a (the beat is the kick's, and the sidechain ducks the bass there). A rolling bass (& and a heard): Full and Wide play every 16th (Wide's beat softer), Punchy the steps heard. An off-beat bass: all three on the &. Always on the track's key root.
+- **Drops:** the learned rhythm replaces the generated bass where it was heard. **Breakdowns and intros:** the three layers are ticked IN where bass was heard.
+- **Tested** against the producer's MIDI for The Age Of Love's intro and drop (bars 1-22): Full 336/352, Wide 336/352, Punchy 236/312 (its beat hits from bar 11 sit under the kick, where the mix can't show them).
+- **Cards** carry each layer's chain (from the producer's own settings, in stock devices): the duck from the kick, the EQ moves that make each layer, Auto Filter, Utility Bass Mono on Full.
+
 ## Kick Top
 
 The kick's click and body with no low end, on its own lane (right after Kick Thin, track 6 of 33).
@@ -177,7 +185,7 @@ A breakdown box lists every track, in the same order as the drops. The breakdown
 - **Drops drag: This section** (bottom right): drop boxes drag just the selected box instead, as a clip covering only its bars, like a breakdown, with the same notes as that part of the whole-song clip. Drop it at the box's first bar (shown in the plugin). DRAG ALL LANES then gives all lanes of just that box, and it works on the mix check too. Handy for re-dicing one drop: drop the new section over the old one.
 - **Breakdown boxes:** each lane drags out just that breakdown, as its own clip covering only the breakdown's bars. Drop it at the breakdown's first bar (shown in the plugin) **onto the same track as that sound's drop clip**: the drop clips leave a gap there, so it fills the gap and nothing is overwritten.
 - **DRAG ALL LANES:** every lane in one multi-track MIDI file. It's the whole song (drops only, from bar 1) on a drop box, or this breakdown (at its bar) on a breakdown box.
-- **Every multi-track file has the same tracks in the same order**, blank where a box has nothing: every enabled drop lane in the lane manager's order (the four kick lanes first, then Kick Thin, Hardcore Stabs, Bass, Mid Bass and Rumble), then the breakdown-only sounds (Riser, Reverse Crash, Downlifter): 33 tracks by default (Kick Top after Kick Thin; Screech Riser, Acid, Vocal Chop and Vocal after Screech Stab). So the breakdown's kick lands on the kick track of the next drop, its snare on the Snare track, and so on. A breakdown note on a drop lane's track uses that lane's MIDI note. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
+- **Every multi-track file has the same tracks in the same order**, blank where a box has nothing: every enabled drop lane in the lane manager's order (the four kick lanes first, then Kick Thin, Hardcore Stabs, Bass, Mid Bass and Rumble), then the breakdown-only sounds (Riser, Reverse Crash, Downlifter): 34 tracks by default (Kick Top after Kick Thin; Bass Full, Bass Wide, Bass Punchy, then Rumble; Screech Riser, Acid, Vocal Chop and Vocal after Screech Stab). So the breakdown's kick lands on the kick track of the next drop, its snare on the Snare track, and so on. A breakdown note on a drop lane's track uses that lane's MIDI note. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
 - **Empty lanes (bottom right):** Ableton skips tracks with no notes when you drag in a multi-track file, which would shift every lane below. So every empty lane gets a keep-alive and arrives as its own clip:
   - **Silent message** (default): one controller message that does nothing (CC 20). Empty lanes arrive as empty clips, with no sound.
   - **Tiny note:** if lanes still shift with the silent message, choose this. Each empty lane gets one note on the lowest key (C-2) at velocity 1, one tick long.
@@ -237,6 +245,7 @@ Plugin tests: add `-DBB_BUILD_TESTS=ON`, then run `BbTest out full_track.wav [8b
 
 ## Versions
 
+- **v1.10.0:** Bass layers: Bass Full (was Bass), Bass Wide (was Mid Bass), new Bass Punchy; the bass rhythm learned bar by bar and written on the three layers in the track's key; cards from the producer's settings. 34 tracks.
 - **v1.9.0:** Kick Top lane (learned top kicks, layered drops, breakdown options), 33 tracks. Lane cards with Ableton stock devices, settings, routing and what was learned. Claps need to be loud enough (a bass note's overtones aren't claps). Filter openings learned.
 - **v1.8.0:** Breakdown copying hears more: claps anywhere, toms, thin kicks under "no kick" bars, hardcore stabs (no more fake kicks), the riser, and the screech riser's notes (exact pitches, rhythm). REPAIR button (Fill Gaps / Straighten, outlined and faint highlights, undo). Answer-key tests against the producer's MIDI.
 - **v1.7.2:** New Vocal Chop lane above Vocal (empty for now). 32 tracks.

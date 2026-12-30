@@ -128,20 +128,31 @@ Card cardFor (Role r)
                      "4. Glue Compressor: Ratio 4:1, Attack 3 ms.",
                      "Group: Bass. Sidechain from the kick where they play together (Ratio 6:1). Send A (reverb) 10 %.", true };
         case Role::Bass:
-            return { "Bass: the low groove between the kicks (off-beat or rolling).",
-                     "Operator: sine/triangle sub with a short decay, or a sampled bass note.",
-                     "1. Operator: Osc A sine, Amp decay 120 ms, Sustain 0.\n"
-                     "2. Saturator: Warm Tube, Drive 4 dB.\n"
-                     "3. EQ Eight: high-pass 12 dB/oct at 30 Hz; low-pass at 2 kHz.\n"
-                     "4. Utility: Width 0 % (mono), Bass Mono on.",
-                     "Group: Bass. Sidechain from the kick: Compressor, Ratio 6:1, Attack 0.5 ms, Release 80 ms, 6-10 dB of reduction.", true };
+            return { "Bass Full: the full-range bass layer - it carries the bite and growl of a layered roller (with Bass Wide and Bass Punchy on the same notes).",
+                     "A Serum / Wavetable bass with the filter open (saw + sub, amp decay about 150 ms).",
+                     "1. Wavetable: Osc 1 saw + Sub, filter open (about 13 kHz), Amp decay 150 ms, Sustain 0.\n"
+                     "2. Compressor (sidechain from the kick - the Kickstart-style duck): Ratio inf:1, Attack 0.1 ms, Release 120 ms, about 12 dB of reduction.\n"
+                     "3. EQ Eight: band 1 high-pass at 65 Hz; band 3 bell +3 dB at 600 Hz; band 2 bell +8.8 dB at 2.0 kHz, Q 1.0 (the bite).\n"
+                     "4. EQ Eight (second): bell +7.9 dB at 700 Hz, Q 1.1 (the growl).\n"
+                     "5. Auto Filter: Low-pass 24 dB, Clean, Frequency 986 Hz, Resonance 14 %, Envelope and LFO 0.\n"
+                     "6. Utility: Width 100 %, Bass Mono on at 120 Hz.",
+                     "Group: Bass (with Bass Wide and Bass Punchy). Sidechained to the kick. More bite or growl: this layer's EQs.", true };
         case Role::MidBass:
-            return { "Mid bass: the growl an octave above the bass.",
-                     "Wavetable: saw / square with a filter envelope.",
-                     "1. Wavetable: Osc 1 saw; Filter low-pass 24 dB at 800 Hz, Env amount 30 %.\n"
-                     "2. Roar: Drive 35 %.\n"
-                     "3. EQ Eight: high-pass 24 dB/oct at 120 Hz.",
-                     "Group: Bass. Sidechain from the kick (Ratio 4:1, Release 80 ms).", true };
+            return { "Bass Wide: the wide layer of the roller - it carries the body.",
+                     "A Serum / Wavetable 'bass layer' patch with unison for width.",
+                     "1. Wavetable: Osc 1 saw + Sub, Unison 4-6 voices, Amount 30 %, Amp decay 150 ms.\n"
+                     "2. Compressor (sidechain from the kick): Ratio inf:1, Attack 0.1 ms, Release 120 ms, about 12 dB of reduction.\n"
+                     "3. EQ Eight: band 1 high-pass at 95 Hz, Q 0.58; band 3 bell +6 dB at 150 Hz (the body); band 4 about -3 dB from 700 Hz up.\n"
+                     "4. Auto Filter: Low-pass 24 dB, Clean, Frequency 447 Hz, Resonance 19 %, Envelope and LFO 0.",
+                     "Group: Bass. Sidechained to the kick. Keep the width here (Bass Full stays mono below 120 Hz). More body: band 3.", true };
+        case Role::BassPunchy:
+            return { "Bass Punchy: the tight, dark layer of the roller - the punch on the e, & and a between the kicks.",
+                     "A Serum / Wavetable bass (saw + sub, short amp decay about 120 ms).",
+                     "1. Wavetable: Osc 1 saw + Sub, Amp decay 120 ms, Sustain 0.\n"
+                     "2. Compressor (sidechain from the kick): Ratio inf:1, Attack 0.1 ms, Release 120 ms, about 12 dB of reduction.\n"
+                     "3. EQ Eight: band 1 high-pass at 95 Hz, Q 0.64; band 4 a gentle -2 to -3 dB shelf above 1.5 kHz.\n"
+                     "4. Auto Filter: Low-pass 24 dB, Clean, Frequency 447 Hz, Resonance 19 %, Envelope and LFO 0.",
+                     "Group: Bass. Sidechained to the kick. More punch: shorten its amp decay, or Drum Buss Transients +20 %.", true };
         case Role::Rumble:
             return { "Rumble: the reverb-drenched low end that follows the kick.",
                      "The kick sent into a long reverb (or a rumble sample).",
@@ -212,6 +223,16 @@ std::string laneCard (const Song& song, int boxIndex, int lane)
             learned += buf;
         }
         if (song.kickTopLayer) learned += "- Its drop kick is this top with a sub under it: Kick Top is layered on the drops' kicks.\n";
+    }
+    if (isBassRole (r) && ! song.bassBars.empty())
+    {
+        int roll = 0, off = 0, other = 0;
+        for (char ch : song.bassBars) { const int m = ch - '0'; if ((m & 6) == 6) ++roll; else if (m == 2) ++off; else if (m > 0) ++other; }
+        if (roll + off + other > 0)
+        {
+            std::snprintf (buf, sizeof (buf), "- Your track's bass: rolling 16ths in %d bars, off-beat in %d, other rhythms in %d (written on the three layers, in the key).\n", roll, off, other);
+            learned += buf;
+        }
     }
     if (isKickRole (r) && song.kickTopLayer) learned += "- Your track layers the kick: this lane is the sub layer, Kick Top the top. EQ Eight: low-pass this one at 150 Hz.\n";
     if (! song.filterOpens.empty())

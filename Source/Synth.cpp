@@ -333,6 +333,7 @@ void Sounds::build (double sampleRate, double bpm, double revCrashBeats)
     set (Role::KickRolling, kick (sr, false, 62.0, 120.0, 18.0, 1.8, 0.18));    // short rolling hits
     set (Role::Bass, bassNote (sr, 49.0, false));     // sub: a soft low sine on the off-beat
     set (Role::MidBass, bassNote (sr, 98.0, true));   // mid bass: brighter, a little buzz
+    set (Role::BassPunchy, bassNote (sr, 49.0, true));   // bass punchy: low and tight, a little buzz
     set (Role::HardcoreStab, kick (sr, false, 82.0, 300.0, 7.5, 9.0, 0.32));   // a hardcore kick as a stab: short, pitched up, heavily driven
     set (Role::Snare, noiseShot (sr, 0.3, 2, 3200, 0.8, 14.0, 0.0, 3, 190.0, 0.9, 25.0));
     set (Role::GhostSnare, noiseShot (sr, 0.22, 2, 3600, 0.8, 20.0, 0.0, 4, 200.0, 0.6, 30.0));

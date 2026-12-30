@@ -1025,7 +1025,7 @@ int main (int argc, char** argv)
             std::vector<DropLane> v130;
             for (auto& l : defaultDropLanes()) if (! isBassRole (l.role) && l.role != Role::HardcoreStab && l.role != Role::Rumble && l.role != Role::ScreechRiser) v130.push_back (l);
             ensureKickLanes (v130);
-            CHECK (v130.size() == defaultDropLanes().size() && v130[4].role == Role::KickTop && v130[5].role == Role::HardcoreStab && v130[6].role == Role::Bass && v130[7].role == Role::MidBass && v130[8].role == Role::Rumble && v130[9].role == Role::ClosedHat,
+            CHECK (v130.size() == defaultDropLanes().size() && v130[4].role == Role::KickTop && v130[5].role == Role::HardcoreStab && v130[6].role == Role::Bass && v130[7].role == Role::MidBass && v130[8].role == Role::BassPunchy && v130[9].role == Role::Rumble && v130[10].role == Role::ClosedHat,
                    "v1.3.0 lane lists get Hardcore Stabs, Bass and Mid Bass under the kicks");
             std::vector<DropLane> v131;
             for (auto& l : defaultDropLanes()) if (l.role != Role::HardcoreStab && l.role != Role::Rumble && l.role != Role::ScreechRiser) v131.push_back (l);
@@ -1361,6 +1361,71 @@ int main (int argc, char** argv)
         int dk = 0, dt = 0;
         for (auto& n : generateBox (song, db)) { dk += n.lane >= 0 && n.lane < (int) song.dropLanes.size() && isKickRole (song.dropLanes[(size_t) n.lane].role); dt += n.lane == kt; }
         CHECK (isDropType (song.boxes[(size_t) db].type) && song.boxes[(size_t) db].geti ("kickTop") == 1 && dk > 0 && dt == dk, "The Age Of Love drop: Kick Top layered on every kick (%d of %d)", dt, dk);
+        // the bass: three layers from the producer's MIDI (Tools/answers), bars 1-22 (intro and the start of the drop)
+        {
+            std::string dir = __FILE__;
+            dir = dir.substr (0, dir.find_last_of ("/\\") + 1) + "answers/";
+            auto key = [&] (const char* name)
+            {
+                std::vector<std::array<double, 2>> v;
+                std::ifstream in (dir + "age_of_love_bass_" + name + ".txt");
+                std::string line;
+                while (std::getline (in, line))
+                {
+                    if (line.empty() || line[0] == '#') continue;
+                    std::istringstream ls (line);
+                    double st2, ln, nt, vl;
+                    if (ls >> st2 >> ln >> nt >> vl) v.push_back ({ st2, vl });
+                }
+                return v;
+            };
+            // the plugin's notes on a bass layer, song beats, in bars 1-22
+            auto mine = [&] (Role r)
+            {
+                std::vector<std::array<double, 2>> v;
+                int d = -1;
+                for (size_t i = 0; i < song.dropLanes.size(); ++i) if (song.dropLanes[i].role == r) d = (int) i;
+                for (int bi = 0; bi < (int) song.boxes.size(); ++bi)
+                {
+                    const Box& bx = song.boxes[(size_t) bi];
+                    if (bx.start >= 22) break;
+                    const int lane = isDropType (bx.type) ? d : kNumBreakLanes + d;
+                    for (auto& n : generateBox (song, bi))
+                        if (n.lane == lane) { const double at = n.beat + bx.start * 4.0; if (at < 22 * 4 - 1e-6) v.push_back ({ at, (double) n.vel }); }
+                }
+                return v;
+            };
+            const char* names[3] = { "full", "wide", "punchy" };
+            const Role roles[3] = { Role::Bass, Role::MidBass, Role::BassPunchy };
+            for (int k = 0; k < 3; ++k)
+            {
+                const auto kk = key (names[k]);
+                const auto mm = mine (roles[k]);
+                int hit = 0;
+                std::vector<bool> used (mm.size(), false);
+                for (auto& x : kk)
+                    for (size_t j = 0; j < mm.size(); ++j) if (! used[j] && std::abs (mm[j][0] - x[0]) < 0.03) { used[j] = true; ++hit; break; }
+                const int extra = (int) std::count (used.begin(), used.end(), false);
+                std::printf ("  answer key bass %-7s %3d of %3d hits (%3.0f%%), %d extra\n", names[k], hit, (int) kk.size(), kk.empty() ? 0.0 : 100.0 * hit / kk.size(), extra);
+                // Punchy's beat hits from bar 11 sit under the kick, where the mix can't show them: 70 % for it
+                CHECK (! kk.empty() && hit >= (k == 2 ? 0.7 : 0.9) * kk.size() && extra <= 8, "The Age Of Love, Bass %s: %d of %zu hits, %d extra", names[k], hit, kk.size(), extra);
+            }
+            // Wide: the beat softer than the e, & and a
+            const auto wm = mine (Role::MidBass);
+            double vb = 0, vo = 0; int nb2 = 0, no = 0;
+            for (auto& x : wm) { const bool beat = std::abs (x[0] - std::round (x[0])) < 0.01; if (beat) { vb += x[1]; ++nb2; } else { vo += x[1]; ++no; } }
+            CHECK (nb2 > 0 && no > 0 && vb / nb2 < vo / no - 10, "Bass Wide: the beat softer (%.0f vs %.0f)", nb2 ? vb / nb2 : 0, no ? vo / no : 0);
+            // in the track's key (F minor): every bass note on the key's root
+            int d = -1;
+            for (size_t i = 0; i < song.dropLanes.size(); ++i) if (song.dropLanes[i].role == Role::Bass) d = (int) i;
+            bool onKey = true;
+            for (auto& n : generateBox (song, db)) if (n.lane == d) onKey = onKey && (n.note % 12) == song.key;
+            CHECK (onKey && song.key == 5, "the bass plays the track's key root (%s)", keyName (song.key, song.scale).c_str());
+            const int ibx = song.boxAtBar (0);
+            int inIntro = 0;
+            for (auto& dl : song.dropLanes) if (isBassRole (dl.role)) inIntro += song.boxes[(size_t) ibx].include.count (1000 + dl.uid) > 0;
+            CHECK (inIntro == 3, "the three bass layers are IN in the intro (bass heard there)");
+        }
         // lane cards: stock devices with settings, and what was learned from this track
         {
             const std::string top = laneCard (song, db, kt);
@@ -1368,7 +1433,7 @@ int main (int argc, char** argv)
             for (size_t i = 0; i < song.dropLanes.size(); ++i) if (song.dropLanes[i].role == Role::Bass) bass = (int) i;
             const std::string bc = laneCard (song, db, bass), ic = laneCard (song, ib, BK_KickTop);
             CHECK (top.find ("EQ Eight") != std::string::npos && top.find ("130 Hz") != std::string::npos && top.find ("layered") != std::string::npos, "Kick Top card: EQ Eight high-pass at 130 Hz, learned: layered on the drop kicks");
-            CHECK (bc.find ("Sidechain from the kick") != std::string::npos && bc.find (keyName (song.key, song.scale)) != std::string::npos, "Bass card: sidechain from the kick, in the track's key (%s)", keyName (song.key, song.scale).c_str());
+            CHECK (bc.find ("sidechain from the kick") != std::string::npos && bc.find (keyName (song.key, song.scale)) != std::string::npos, "Bass card: sidechain from the kick, in the track's key (%s)", keyName (song.key, song.scale).c_str());
             CHECK (! song.filterOpens.empty() && song.filterOpens[0].first == 0 && song.filterOpens[0].second == 14 && ic.find ("open up at bar 15") != std::string::npos,
                    "The Age Of Love: the low-passed intro opens at bar 15 (on the card: Auto Filter)");
             int n = 0;

@@ -57,9 +57,9 @@ BoxType breakTypeForLength (int bars)
 
 static const char* kRoleNames[(int) Role::Count] = { "Kick", "Kick Thin", "Snare", "Clap", "Toms", "Closed Hat", "Open Hat", "Ride", "Ghost Snare", "Rim",
                                                      "Shaker", "Conga/Bongo", "Cowbell", "Tambourine", "Metal Hit", "Crash", "Impact", "Screech Stab",
-                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass", "Mid Bass", "Hardcore Stabs", "Screech Riser", "Rumble", "Acid", "Vocal", "Vocal Chop", "Kick Top" };
+                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass Full", "Bass Wide", "Hardcore Stabs", "Screech Riser", "Rumble", "Acid", "Vocal", "Vocal Chop", "Kick Top", "Bass Punchy" };
 static const char* kRoleIds[(int) Role::Count] = { "kick", "kickthin", "snare", "clap", "toms", "chat", "ohat", "ride", "ghost", "rim", "shaker", "conga",
-                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab", "scrriser", "rumble", "acid", "vocal", "vocalchop", "kicktop" };
+                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab", "scrriser", "rumble", "acid", "vocal", "vocalchop", "kicktop", "basspunchy" };
 const char* roleName (Role r) { return kRoleNames[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 const char* roleId (Role r) { return kRoleIds[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 Role roleFromId (const std::string& s)
@@ -147,7 +147,7 @@ void ensureKickLanes (std::vector<DropLane>& v)
         kickAt = 0;
     }
     // each missing lane goes right after the last lane that comes before it in this order
-    static const Role order[] = { Role::Kick, Role::KickSecondary, Role::KickThird, Role::KickRolling, Role::KickTop, Role::HardcoreStab, Role::Bass, Role::MidBass, Role::Rumble };   // Kick Top: the kick's top layer, right after the kicks
+    static const Role order[] = { Role::Kick, Role::KickSecondary, Role::KickThird, Role::KickRolling, Role::KickTop, Role::HardcoreStab, Role::Bass, Role::MidBass, Role::BassPunchy, Role::Rumble };   // Kick Top: the kick's top layer, right after the kicks
     for (int k = 1; k < (int) (sizeof (order) / sizeof (order[0])); ++k)
     {
         const Role r = order[k];
@@ -161,6 +161,7 @@ void ensureKickLanes (std::vector<DropLane>& v)
         l.uid = ++maxUid; l.name = roleName (r); l.role = r;
         if (r == Role::Bass) { l.note = 36; l.followsKey = true; l.keyOctave = 1; }      // the key's root in octave 1 (G1 in G)
         if (r == Role::MidBass) { l.note = 48; l.followsKey = true; l.keyOctave = 2; }   // octave 2
+        if (r == Role::BassPunchy) { l.note = 36; l.followsKey = true; l.keyOctave = 1; }   // with Bass Full
         if (r == Role::Rumble) { l.note = 36; l.followsKey = true; l.keyOctave = 1; }    // rumble triggers on the root, octave 1
         v.insert (v.begin() + std::min (at, (int) v.size()), l);
     }

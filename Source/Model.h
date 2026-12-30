@@ -41,9 +41,9 @@ BoxType breakTypeForLength (int bars);   // 1-3 Small mini, 4-6 Mini, 7-12 Fille
 // ---------------------------------------------------------------- sound roles and lanes
 enum class Role { Kick, KickThin, Snare, Clap, Toms, ClosedHat, OpenHat, Ride, GhostSnare, Rim, Shaker, Conga, Cowbell,
                   Tambourine, MetalHit, Crash, Impact, Stab, Riser, RevCrash, Downlifter,
-                  KickSecondary, KickThird, KickRolling, Bass, MidBass, HardcoreStab, ScreechRiser, Rumble, Acid, Vocal, VocalChop, KickTop, Count };
+                  KickSecondary, KickThird, KickRolling, Bass, MidBass, HardcoreStab, ScreechRiser, Rumble, Acid, Vocal, VocalChop, KickTop, BassPunchy, Count };   // Bass = Bass Full, MidBass = Bass Wide
 inline bool isKickRole (Role r) { return r == Role::Kick || r == Role::KickSecondary || r == Role::KickThird || r == Role::KickRolling; }
-inline bool isBassRole (Role r) { return r == Role::Bass || r == Role::MidBass; }
+inline bool isBassRole (Role r) { return r == Role::Bass || r == Role::MidBass || r == Role::BassPunchy; }
 inline bool isMarkerRole (Role r) { return r == Role::Crash || r == Role::Impact || r == Role::Toms || r == Role::Riser || r == Role::RevCrash || r == Role::Downlifter; }
 // lanes the Dice lanes switch can bring in or leave out (not the backbone: kicks, bass, closed hat, clap; not the markers)
 inline bool isDiceOptional (Role r) { return ! isKickRole (r) && ! isBassRole (r) && ! isMarkerRole (r) && r != Role::ClosedHat && r != Role::Clap && r != Role::KickThin && r != Role::ScreechRiser && r != Role::Rumble && r != Role::Acid && r != Role::Vocal && r != Role::VocalChop && r != Role::KickTop; }
@@ -186,7 +186,8 @@ struct Song
     std::vector<LearnedHit> learnedHits;
     std::string topBeats;              // learned: per beat '1' = a top kick (the kick's click and body, no low end)
     bool kickTopLayer = false;         // learned: the drop kick is that top kick with a sub under it (layer Kick Top in the drops)
-    std::vector<std::pair<int, int>> filterOpens;   // learned: bars (0-based) where a dark, low-passed stretch opens up (from, to)
+    std::vector<std::pair<int, int>> filterOpens;
+    std::string bassBars;              // learned: per bar '0' + which of the e (1), & (2), a (4) the bass plays ('7' rolling 16ths, '0' none heard)   // learned: bars (0-based) where a dark, low-passed stretch opens up (from, to)
     // your own patterns, loaded from MIDI files (kept with the set)
     struct UserPattern
     {

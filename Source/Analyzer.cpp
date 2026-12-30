@@ -457,6 +457,8 @@ void songFromAnalysis (Song& song, const Analysis& a)
     for (int c : a.beatCodes) song.kickBeats += (char) ('0' + std::clamp (c, 0, 2));
     song.topBeats.clear();
     for (bool t : a.topKick) song.topBeats += t ? '1' : '0';
+    song.bassBars.clear();
+    for (int m : a.bassBar) song.bassBars += (char) ('0' + std::clamp (m, 0, 7));
     song.kickTopLayer = a.kickTopLayer;
     for (auto& g : a.boxes)
     {
@@ -685,6 +687,16 @@ void applyLearnedParts (Song& song, const Analysis& a)
     }
     if (song.kickTopLayer)
         for (auto& b : song.boxes) if (isDropType (b.type) && b.type != BoxType::MixCheck) b.set ("kickTop", 1);   // layer the top in the drops
+    // the bass lanes IN in the breakdowns and intros where bass was heard
+    for (auto& b : song.boxes)
+    {
+        if (! isBreak (b.type)) continue;
+        bool heard = false;
+        for (int x = b.start; x < b.start + b.len && x < (int) song.bassBars.size(); ++x) heard = heard || song.bassBars[(size_t) x] > '0';
+        if (! heard) continue;
+        for (auto& dl : song.dropLanes)
+            if (isBassRole (dl.role)) { b.include.insert (1000 + dl.uid); b.notIncluded.erase (1000 + dl.uid); }
+    }
     // a low-passed stretch opening up: 4+ bars with almost no top end (30 dB under the drops), then the top end
     // climbing back 15 dB+ over a bar or two (a low-pass filter opening)
     song.filterOpens.clear();
@@ -1453,6 +1465,48 @@ void transcribeHits (const std::vector<float>& mono, double sr, Analysis& A)
         A.scrPitch.assign (pitch.begin(), pitch.end());
         A.scrAttack.assign (attack.begin(), attack.end());
         A.scrLvl.assign (lvl.begin(), lvl.end());
+    }
+    // ---- the bass rhythm: attacks in 100-300 Hz on the e, & and a (the beat is the kick's, and the sidechain ducks
+    // the bass there), per bar as a mask of the ones it plays on 3+ beats: e-&-a = rolling 16ths, & = off-beat, &-a ...
+    {
+        const auto eB = msEnvelope (filt (mono, sr, 100, 300), sr);
+        const double st = beatSec / 4.0;
+        const int steps = nb * 16;
+        std::vector<float> pk ((size_t) steps, -200.0f), at ((size_t) steps, 0.0f);
+        for (int s = 0; s < steps; ++s)
+        {
+            const double t = t0 + (s + A.hitOffset * 4.0) * st;
+            const int m = (int) (t * 1000.0);
+            if (m - 20 < 0 || m + 45 >= (int) eB.size()) continue;
+            float pre = 200, p = -200;
+            for (int i = m - 20; i < m + 5; ++i) pre = std::min (pre, eB[(size_t) i]);
+            for (int i = m; i < m + 45; ++i) p = std::max (p, eB[(size_t) i]);
+            pk[(size_t) s] = p; at[(size_t) s] = p - pre;
+        }
+        std::vector<double> offPk;
+        for (int s = 0; s < steps; ++s) if (s % 4 != 0 && pk[(size_t) s] > -150.0f) offPk.push_back (pk[(size_t) s]);
+        const double ref = offPk.empty() ? 0.0 : percentile (offPk, 0.9);
+        std::set<int> tomBars;
+        for (auto& h : A.hits) if (h.part == Song::HitTom) tomBars.insert ((int) std::floor (h.beat / 4.0 + 1e-6));
+        A.bassBar.assign ((size_t) nb, 0);
+        std::vector<int> raw ((size_t) nb, 0);
+        for (int b = 0; b < nb; ++b)
+        {
+            int e = 0, n = 0, a = 0;
+            for (int j = 0; j < 4; ++j)
+            {
+                auto on = [&] (int sub) { const size_t s = (size_t) (b * 16 + j * 4 + sub); return pk[s] >= ref - 12.0 && at[s] >= 3.0f; };
+                e += on (1); n += on (2); a += on (3);
+            }
+            // toms play the e, & and a in a breakdown (not where the drop's kick runs)
+            if (tomBars.count (b) && b < (int) A.kickMap.size() && A.kickMap[(size_t) b] != 'K') continue;
+            // which of the e, & and a the bass plays (on 3+ of the 4 beats): a mask, e = 1, & = 2, a = 4
+            const int mask = (e >= 3 ? 1 : 0) | (n >= 3 ? 2 : 0) | (a >= 3 ? 4 : 0);
+            raw[(size_t) b] = (mask & 6) ? mask : 0;   // the & or the a at least (an e on its own is the kick's sub)
+        }
+        // a bass line runs: a bar counts when a bar next to it has the same rhythm
+        for (int b = 0; b < nb; ++b)
+            if (raw[(size_t) b] && ((b > 0 && raw[(size_t) b - 1] == raw[(size_t) b]) || (b + 1 < nb && raw[(size_t) b + 1] == raw[(size_t) b]))) A.bassBar[(size_t) b] = raw[(size_t) b];
     }
     // a bar with hardcore stabs: their ring lands in the tom band, so no toms there
     {

@@ -979,6 +979,7 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     st.setProperty ("kickMap", juce::String (song.kickMap), nullptr);
     st.setProperty ("kickBeats", juce::String (song.kickBeats), nullptr);
     st.setProperty ("topBeats", juce::String (song.topBeats), nullptr);
+    st.setProperty ("bassBars", juce::String (song.bassBars), nullptr);
     st.setProperty ("kickTopLayer", song.kickTopLayer, nullptr);
     {
         juce::String fo;
@@ -1159,6 +1160,7 @@ void BbProcessor::setStateInformation (const void* data, int size)
     s.kickMap = st.getProperty ("kickMap").toString().toStdString();
     s.kickBeats = st.getProperty ("kickBeats").toString().toStdString();
     s.topBeats = st.getProperty ("topBeats").toString().toStdString();
+    s.bassBars = st.getProperty ("bassBars").toString().toStdString();
     s.kickTopLayer = (bool) st.getProperty ("kickTopLayer", false);
     for (auto& tok : juce::StringArray::fromTokens (st.getProperty ("filterOpens").toString(), ";", ""))
         if (tok.contains ("-")) s.filterOpens.push_back ({ tok.upToFirstOccurrenceOf ("-", false, false).getIntValue(), tok.fromFirstOccurrenceOf ("-", false, false).getIntValue() });
@@ -1261,6 +1263,8 @@ void BbProcessor::setStateInformation (const void* data, int size)
             bb::DropLane l;
             l.uid = x.getProperty ("uid");
             l.name = x.getProperty ("name").toString().toStdString();
+            if (l.name == "Bass") l.name = "Bass Full";        // v1.10: the bass layers
+            if (l.name == "Mid Bass") l.name = "Bass Wide";
             l.role = bb::roleFromId (x.getProperty ("role").toString().toStdString());
             l.note = x.getProperty ("note", 60);
             l.enabled = x.getProperty ("enabled", true);
