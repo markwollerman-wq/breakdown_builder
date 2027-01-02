@@ -2063,6 +2063,7 @@ static void clearOffbeat (std::vector<Note>& v, const Song& song, const Box& b)
     auto laneOf = [&] (Role r) { for (size_t i = 0; i < song.dropLanes.size(); ++i) if (song.dropLanes[i].enabled && song.dropLanes[i].role == r) return (int) i; return -1; };
     const int oh = laneOf (Role::OpenHat), ch = laneOf (Role::ClosedHat), ride = laneOf (Role::Ride), rim = laneOf (Role::Rim);
     if (oh < 0 || b.muted.count (song.dropLanes[(size_t) oh].uid)) return;   // a muted open hat leaves the others alone
+    if (b.geti ("ohStack") == 1) return;   // learned: the open hat is stacked on the closed hat, both play
     std::set<long> open;
     for (auto& n : v) if (n.lane == oh) open.insert (std::lround (n.beat * 4.0));
     if (open.empty()) return;
@@ -2783,7 +2784,10 @@ int grooveLockBox (Song& song, int index)
         if (std::any_of (del.begin(), del.end(), [&] (const Note& d) { return d.lane == x.lane && std::abs (d.beat - x.beat) < 1e-3; })) continue;
         const Role r = roleOf (x.lane);
         bool kill = false;
-        if ((r == Role::ClosedHat || (! drop && x.lane == BK_CHat)) && present (Role::OpenHat, x.beat)) kill = true;
+        const int sbar = (int) std::floor ((b.start * 4.0 + x.beat + 0.01) / 4.0);
+        const bool stackedHere = drop ? b.geti ("ohStack") == 1
+                                      : (sbar >= 0 && sbar < (int) song.learned.size() && song.learned[(size_t) sbar].stacked);
+        if ((r == Role::ClosedHat || (! drop && x.lane == BK_CHat)) && present (Role::OpenHat, x.beat) && ! stackedHere) kill = true;
         const bool perc = r == Role::Ride || r == Role::Shaker || r == Role::Tambourine || r == Role::Cowbell || r == Role::MetalHit || r == Role::Rim || r == Role::Conga;
         if (perc && kickAt.count (std::lround (x.beat * 8.0))) kill = true;
         if (! drop && (x.lane == BK_Kick || x.lane == BK_KickThin) && present (Role::HardcoreStab, x.beat)) kill = true;

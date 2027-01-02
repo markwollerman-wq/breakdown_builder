@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.11.1", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.11.2", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -463,6 +463,12 @@ int main (int argc, char** argv)
                    "REPAIR and GROOVE LOCK are saved with the set");
             check (p2.song.alignToFile && std::abs (p2.song.fileLeadSec - p.song.fileLeadSec) < 1e-6 && std::abs (p2.song.firstKickSec - p.song.firstKickSec) < 1e-6
                    && std::abs (p2.song.leadInBeats - p.song.leadInBeats) < 1e-6, "where bar 1 sits in the file and the lining-up choice are saved with the set");
+        }
+        {
+            bool same = p2.song.learned.size() == p.song.learned.size();
+            for (size_t i = 0; same && i < p.song.learned.size(); ++i)
+                same = p2.song.learned[i].stacked == p.song.learned[i].stacked && p2.song.learned[i].openStep == p.song.learned[i].openStep && p2.song.learned[i].open == p.song.learned[i].open;
+            check (same, "the open hat's step and stacked open hats are saved with the set");
         }
         check (p2.song.learnedHits.size() == p.song.learnedHits.size() && ! p.song.learnedHits.empty(), "the transcribed hits are saved with the set (" + juce::String ((int) p.song.learnedHits.size()) + ")");
         {

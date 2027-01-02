@@ -1,7 +1,7 @@
 // Engine tests for Breakdown Builder (no JUCE).
 // g++ -O2 -std=c++17 -ISource -ITools Tools/EngineTest.cpp Source/Model.cpp Source/Analyzer.cpp Source/Generator.cpp Source/Synth.cpp Source/LaneCards.cpp -o EngineTest
 // ./EngineTest [1 Restricted] [2 8-bar clip] [3 40-bar clip] [4 Bounce Back] [5 outro] [6 Tunnel Vision] [7 Crowd Operator]
-//              [8 The Age Of Love clip] [9 Time for Acid]   (all optional; run from the project folder so Tools/answers is found)
+//              [8 The Age Of Love clip] [9 Time for Acid] [10 No Signal clip]   (all optional; run from the project folder so Tools/answers is found)
 #include "Analyzer.h"
 #include "Generator.h"
 #include "LaneCards.h"
@@ -1331,6 +1331,42 @@ int main (int argc, char** argv)
         int dropVocal = 0, n = 0;
         for (int b2 = 42; b2 <= 56; ++b2) { dropVocal += v (b2); ++n; }
         CHECK (dropVocal <= 2, "Crowd Operator: no vocals found in the drop at 42-56 (%d)", dropVocal);
+    }
+    if (argc > 10)
+    {
+        // No Signal (Pat Öwnboss), 4 bars: the producer's answer key - Closed Hat on 1 and the &, an Open Hat stacked on the &.
+        // Same band, same step: the & hat is 7 dB louder and rings on 30-50 ms after the attack, so both play there.
+        WavData w;
+        CHECK (readWav (argv[10], w), "read No Signal");
+        auto a = analyseTrack (w.mono, w.sr);
+        Song song;
+        song.mode = Mode::File;
+        songFromAnalysis (song, a);
+        int stackedBars = 0;
+        for (auto& L : song.learned) stackedBars += L.stacked && L.openStep == 2;
+        CHECK (std::abs (a.bpm - 127.0) < 1.0 && stackedBars >= 3, "No Signal: %.1f BPM, open hat stacked on the & in %d of %zu bars", a.bpm, stackedBars, song.learned.size());
+        int oh = -1, ch = -1;
+        for (size_t i = 0; i < song.dropLanes.size(); ++i) { if (song.dropLanes[i].role == Role::OpenHat) oh = (int) i; if (song.dropLanes[i].role == Role::ClosedHat) ch = (int) i; }
+        const int bx = song.boxAtBar (1);
+        auto hatCheck = [&] (const char* when)
+        {
+            int chBeat = 0, chAnd = 0, chElse = 0, ohAnd = 0, ohElse = 0;
+            double vb = 0, va = 0;
+            for (auto& n : generateBox (song, bx))
+            {
+                const double at = n.beat + song.boxes[(size_t) bx].start * 4.0;
+                if (at < 0 || at >= 16.0) continue;
+                const double f = at - std::floor (at + 1e-6);
+                if (n.lane == ch) { if (f < 0.05) { ++chBeat; vb += n.vel; } else if (std::abs (f - 0.5) < 0.05) { ++chAnd; va += n.vel; } else ++chElse; }
+                if (n.lane == oh) (std::abs (f - 0.5) < 0.05 ? ohAnd : ohElse)++;
+            }
+            CHECK (chBeat >= 14 && chAnd >= 14 && chElse == 0 && ohAnd >= 14 && ohElse == 0 && vb / std::max (1, chBeat) > va / std::max (1, chAnd),
+                   "No Signal %s: Closed Hat on 1 (%d) and the & (%d), Open Hat on the & too (%d); the beat's closed hat louder (%.0f / %.0f)",
+                   when, chBeat, chAnd, ohAnd, vb / std::max (1, chBeat), va / std::max (1, chAnd));
+        };
+        hatCheck ("as learned");
+        grooveLockBox (song, bx);
+        hatCheck ("with GROOVE LOCK");
     }
     if (argc > 9)
     {

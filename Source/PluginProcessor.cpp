@@ -1069,7 +1069,7 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
         for (auto& L : song.learned)
             lb << juce::String::toHexString ((int) L.snare).paddedLeft ('0', 4) << juce::String::toHexString ((int) L.hat).paddedLeft ('0', 4)
                << juce::String::toHexString ((L.open ? 1 : 0) | (L.riser ? 2 : 0) | (L.gap ? 4 : 0) | (L.vocal ? 8 : 0))
-               << juce::String::toHexString (L.thin ? 1 : 0) << juce::String ((int) L.openStep);
+               << juce::String::toHexString (L.thin ? 1 : 0) << juce::String ((int) L.openStep + (L.stacked ? 4 : 0));
         st.setProperty ("learnedBars", lb, nullptr);
         st.setProperty ("learnedBarsW", 11, nullptr);
         // the hits transcribed from the track: part, beat, velocity, length, note
@@ -1284,7 +1284,12 @@ void BbProcessor::setStateInformation (const void* data, int size)
             const int f = lb.substring (i + 8, i + 9).getHexValue32();
             L.open = f & 1; L.riser = f & 2; L.gap = f & 4; L.vocal = f & 8;
             if (w >= 10) L.thin = lb.substring (i + 9, i + 10).getHexValue32() & 1;
-            if (w == 11) L.openStep = (uint8_t) juce::jlimit (1, 3, lb.substring (i + 10, i + 11).getIntValue());
+            if (w == 11)
+            {
+                const int d = lb.substring (i + 10, i + 11).getIntValue();
+                L.stacked = d >= 4;
+                L.openStep = (uint8_t) juce::jlimit (1, 3, d % 4);
+            }
             s.learned.push_back (L);
         }
         for (auto& tok : juce::StringArray::fromTokens (st.getProperty ("learnedHits").toString(), ";", ""))

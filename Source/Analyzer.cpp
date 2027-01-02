@@ -539,11 +539,15 @@ void applyLearnedParts (Song& song, const Analysis& a)
             for (int x = s0; x < s1; ++x) { const auto& P = a.parts[(size_t) x]; if (P.openStep > 0) ++stepVotes[(size_t) P.openStep]; }
             const int ohStep = (int) (std::max_element (stepVotes.begin(), stepVotes.end()) - stepVotes.begin());
             const bool heardStep = stepVotes[(size_t) ohStep] * 2 >= s1 - s0;
+            int stackVotes = 0;
+            for (int x = s0; x < s1; ++x) { const auto& P = a.parts[(size_t) x]; stackVotes += P.stackStep == 2 && P.openStep <= 0; }
+            const bool stacked = ! heardStep && stackVotes * 2 >= s1 - s0;
             if (uOpen > 0)
             {
-                if (heardStep || avg (&Analysis::BarParts::hatRing) > 2.0)
+                if (heardStep || stacked || avg (&Analysis::BarParts::hatRing) > 2.0)
                 {
                     b.include.insert (uOpen); b.laneSets[uOpen].rate = 2;
+                    if (stacked) b.set ("ohStack", 1);   // the closed hat keeps the & too (both play)
                     if (heardStep && ohStep != 2) b.set ("ohStep", ohStep);
                 }
                 else b.muted.insert (uOpen);
@@ -652,6 +656,9 @@ void applyLearnedParts (Song& song, const Analysis& a)
         std::vector<bool> acidBar ((size_t) nb, false);
         for (auto& sec : a.acid) for (int x = sec.first; x <= sec.second && x < nb; ++x) acidBar[(size_t) x] = true;
         song.learned.assign ((size_t) nb, {});
+        // a stacked open hat, steadied over each 8-bar phrase the same way (only where no choked open hat was heard)
+        std::vector<int> sstep ((size_t) nb, -1);
+        for (int b = 0; b < nb; ++b) sstep[(size_t) b] = a.parts[(size_t) b].stackStep;
         // the open hat's step, steadied over each 8-bar phrase: a bar that couldn't tell (the hats blur for a bar) but
         // has a hat on that step in most beats follows what the rest of its phrase heard
         std::vector<int> ostep ((size_t) nb, -1);
@@ -672,6 +679,21 @@ void applyLearnedParts (Song& song, const Analysis& a)
                 if (hits >= 3) ostep[(size_t) b] = q;
             }
         }
+        for (int ph = 0; ph < nb; ph += 8)
+        {
+            std::array<int, 4> votes {};
+            int decided = 0;
+            for (int b = ph; b < std::min (nb, ph + 8); ++b) if (sstep[(size_t) b] > 0) { ++votes[(size_t) sstep[(size_t) b]]; ++decided; }
+            const int q = (int) (std::max_element (votes.begin(), votes.end()) - votes.begin());
+            if (decided < 3 || votes[(size_t) q] * 4 < decided * 3) continue;
+            for (int b = ph; b < std::min (nb, ph + 8); ++b)
+            {
+                if (sstep[(size_t) b] > 0 || ostep[(size_t) b] > 0) continue;
+                int hits = 0;
+                for (int k = q; k < 16; k += 4) hits += (a.parts[(size_t) b].hatMask >> k) & 1;
+                if (hits >= 3) sstep[(size_t) b] = q;
+            }
+        }
         std::vector<bool> vocal ((size_t) nb, false);
         for (int b = 0; b < nb; ++b)
         {
@@ -681,9 +703,19 @@ void applyLearnedParts (Song& song, const Analysis& a)
             for (int k = 0; k < 16; ++k) pop += (P.snareMask >> k) & 1;
             L.snare = (uint16_t) (pop >= 6 && b < (int) a.snareSure.size() && a.snareSure[(size_t) b] ? P.snareMask : 0);              // rolls and builds (dense); scattered hits aren't reliable
             L.hat = (uint16_t) (P.hat > refHat - 10.0 ? P.hatMask : 0);
-            L.open = ostep[(size_t) b] > 0 || P.hatRing > 2.0;
-            L.openStep = (uint8_t) (ostep[(size_t) b] > 0 ? ostep[(size_t) b] : 2);
-            if (L.open) L.hat = (uint16_t) (L.hat & ~(0x1111 << L.openStep));   // the open hat's step is the open hat's, not a closed hat's
+            L.stacked = ostep[(size_t) b] <= 0 && sstep[(size_t) b] > 0;
+            if (L.stacked)
+            {
+                // an open hat stacked on the closed hat: both play that step
+                L.open = true;
+                L.openStep = (uint8_t) sstep[(size_t) b];
+            }
+            else
+            {
+                L.open = ostep[(size_t) b] > 0 || P.hatRing > 2.0;
+                L.openStep = (uint8_t) (ostep[(size_t) b] > 0 ? ostep[(size_t) b] : 2);
+                if (L.open) L.hat = (uint16_t) (L.hat & ~(0x1111 << L.openStep));
+            }   // the open hat's step is the open hat's, not a closed hat's
             bool fullKick = false;
             for (int j = 0; j < 4; ++j) { const size_t q = (size_t) (b * 4 + j); fullKick = fullKick || (q < a.beatCodes.size() && a.beatCodes[q] == 2); }
             int tops = 0;
@@ -1025,6 +1057,39 @@ void analyseParts (const std::vector<float>& mono, double sr, Analysis& A)
                 else second = std::max (second, posNh[(size_t) q]);
             }
             if (nReg >= 2 && best >= 0 && bestNh >= second + 2.0) P.openStep = best;
+
+            // an open hat stacked on a closed hat: that step's hat is louder and rings on 30-50 ms after the attack,
+            // against the plainest hat of the bar (the closed hat alone). Judged per hit, so a clap on 2 and 4 can't pass
+            // for ringing: the plain reference is the quietest-ringing hit of its step, the stacked step has to ring in most beats.
+            std::array<std::vector<double>, 4> dec, att;
+            for (int k = 0; k < 16; ++k)
+            {
+                if (hatRise[(size_t) k] <= 1.0 && ! (k % 4 == 0 && hatOn[(size_t) k] > loud - 14.0)) continue;
+                const double t = tb + k * st;
+                const double a0 = rmsDb (hat, sr, t, t + 0.015);
+                dec[(size_t) (k % 4)].push_back (rmsDb (hat, sr, t + 0.03, t + 0.05) - a0);
+                att[(size_t) (k % 4)].push_back (a0);
+            }
+            int refQ = -1;
+            double refDec = 1e9;
+            for (int q = 0; q < 4; ++q)
+                if (dec[(size_t) q].size() >= 2)
+                {
+                    const double m = *std::min_element (dec[(size_t) q].begin(), dec[(size_t) q].end());
+                    if (m < refDec) { refDec = m; refQ = q; }
+                }
+            if (refQ >= 0 && st * 4.0 > 0.0 && st >= 0.06)   // needs 50 ms of room before the next 16th
+            {
+                auto median = [] (std::vector<double> v) { std::sort (v.begin(), v.end()); return v[v.size() / 2]; };
+                auto mean = [] (const std::vector<double>& v) { double s = 0; for (double x : v) s += x; return s / (double) v.size(); };
+                double bestEx = 0;
+                for (int q = 1; q < 4; ++q)
+                {
+                    if (q == refQ || ! regular[(size_t) q] || dec[(size_t) q].size() < 3) continue;
+                    const double ex = median (dec[(size_t) q]) - refDec;
+                    if (ex >= 4.5 && mean (att[(size_t) q]) >= mean (att[(size_t) refQ]) + 3.0 && ex > bestEx) { bestEx = ex; P.stackStep = q; }
+                }
+            }
         }
         {
             double mean = 0, var = 0;

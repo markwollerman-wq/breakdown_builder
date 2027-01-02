@@ -190,6 +190,7 @@ struct Song
         uint16_t hat = 0;     // 16ths with a closed-hat hit
         bool open = false;    // an open hat (on openStep of every beat)
         uint8_t openStep = 2; // 1 = e, 2 = &, 3 = a
+        bool stacked = false; // the open hat is stacked on a closed hat (both play that step)
         bool riser = false;   // a sweep / riser
         bool gap = false;     // the drums pause
         bool vocal = false;   // a vocal
