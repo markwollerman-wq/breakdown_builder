@@ -459,6 +459,20 @@ void songFromAnalysis (Song& song, const Analysis& a)
     for (bool t : a.topKick) song.topBeats += t ? '1' : '0';
     song.bassBars.clear();
     for (int m : a.bassBar) song.bassBars += (char) ('0' + std::clamp (m, 0, 7));
+    song.unsureBars.clear();
+    for (int m : a.unsure) song.unsureBars += (char) ('0' + std::clamp (m, 0, 7));
+    // lining up with the file: bar 1 sits at the file's first beat; the noise before the first kick is the lead-in
+    song.fileLeadSec = a.firstBeatSec;
+    song.leadInBeats = a.firstBeatSec * a.bpm / 60.0;
+    song.firstSoundSec = a.firstSoundSec;
+    song.firstKickSec = a.firstKickSec;
+    song.noiseFromBeat = song.noiseToBeat = -1;
+    if (a.noiseFromSec >= 0 && a.firstKickSec > a.noiseFromSec)
+    {
+        song.noiseFromBeat = std::max (0.0, (a.noiseFromSec - a.firstBeatSec) * a.bpm / 60.0);
+        song.noiseToBeat = (a.firstKickSec - a.firstBeatSec) * a.bpm / 60.0;
+    }
+    song.tailBeats = std::max (0.0, a.tailSec * a.bpm / 60.0);
     song.kickTopLayer = a.kickTopLayer;
     for (auto& g : a.boxes)
     {
@@ -635,7 +649,7 @@ void applyLearnedParts (Song& song, const Analysis& a)
             auto& L = song.learned[(size_t) b];
             int pop = 0;
             for (int k = 0; k < 16; ++k) pop += (P.snareMask >> k) & 1;
-            L.snare = (uint16_t) (pop >= 6 ? P.snareMask : 0);              // rolls and builds (dense); scattered hits aren't reliable
+            L.snare = (uint16_t) (pop >= 6 && b < (int) a.snareSure.size() && a.snareSure[(size_t) b] ? P.snareMask : 0);              // rolls and builds (dense); scattered hits aren't reliable
             L.hat = (uint16_t) (P.hat > refHat - 10.0 ? P.hatMask : 0);
             L.open = P.hatRing > 2.0;
             bool fullKick = false;
@@ -647,7 +661,7 @@ void applyLearnedParts (Song& song, const Analysis& a)
             {
                 int ones = 0;
                 for (int j = 0; j < 4; ++j) { const size_t q = (size_t) (b * 4 + j); ones += q < a.beatCodes.size() && a.beatCodes[q] == 1; }   // all thin (a full one: the kick is leaving)
-                L.thin = b < (int) a.kickMap.size() && a.kickMap[(size_t) b] == '.' && ones == 4 && P.subOn >= P.subAnd + 3.0f && P.subOn >= P.subEA + 3.0f;
+                L.thin = b < (int) a.kickMap.size() && (a.kickMap[(size_t) b] == '.' || a.kickMap[(size_t) b] == 's') && ones == 4 && P.subOn >= P.subAnd + 3.0f && P.subOn >= P.subEA + 3.0f;
             }
             // the voice: clearly pitched, the pitch moving, the spectrum changing syllable by syllable
             const bool voice = P.f0conf >= 0.45f && P.vocFlux >= 0.68f && P.f0move >= 0.7f;
@@ -1286,31 +1300,60 @@ void transcribeHits (const std::vector<float>& mono, double sr, Analysis& A)
         if (d < 0.06 && qb < (int) A.beatCodes.size() && A.beatCodes[(size_t) qb] == 2) return true;
         return d < 0.13 && qb < (int) A.topKick.size() && A.topKick[(size_t) qb];   // a top kick's click lands in the clap band (its rise starts early)
     };
+    // confident or nothing: a part's hits have to stand out from their band in that bar (6 dB over the bar's median
+    // level on average: a groove part cuts through; a rolling bed or the mix bleeding in doesn't). Candidates that
+    // repeat but don't stand out are remembered as "heard, not sure"
+    A.unsure.assign ((size_t) nb, 0);
+    auto barMedian = [&] (const std::vector<float>& e, int b)
+    {
+        const int a = std::max (0, (int) ((t0 + (b * 4 + A.hitOffset) * beatSec) * 1000.0)), z = std::min ((int) e.size(), (int) ((t0 + ((b + 1) * 4 + A.hitOffset) * beatSec) * 1000.0));
+        if (z - a < 10) return -200.0;
+        std::vector<float> v (e.begin() + a, e.begin() + z);
+        std::nth_element (v.begin(), v.begin() + (long) v.size() / 2, v.end());
+        return (double) v[v.size() / 2];
+    };
+    const double kClapOut = 8.0, kSnareOut = 8.0, kTomOut = 7.5;   // measured: Bounce Back's real claps 9-16 dB, toms 7.7-8.8; a rolling bed 3-5
     // ---- claps: noisy bursts in the clap band (any position: on the beat, on 2 and 4, fills). Not on a full kick
     // (its click lands in the same band)
     {
         std::vector<std::vector<double>> at ((size_t) nb);
         std::vector<std::vector<int>> vel ((size_t) nb);
+        std::vector<std::vector<float>> cpk ((size_t) nb);
         // loud enough to be a clap: within 18 dB of the track's loudest hits in the band (not a bass note's overtones)
         std::vector<double> allPk;
         for (auto& o : oClap) allPk.push_back (o.pk);
         const double clapFloor = allPk.empty() ? -200.0 : percentile (allPk, 0.9) - 18.0;
+        // a clap rings (its bursts and room carry on 60-90 ms, within 15 dB of its peak); a kick's click dies at once
+        auto rings = [&] (const Onset& o)
+        {
+            const int m = (int) (o.t * 1000.0), n = (int) eClap.size();
+            if (m + 95 >= n) return true;
+            double sum = 0;
+            for (int k = m + 60; k < m + 90; ++k) sum += eClap[(size_t) k];
+            return sum / 30.0 >= o.pk - 15.0;
+        };
         for (int b = 0; b < nb; ++b)
         {
             float strongMax = -200; int strong = 0;
-            for (auto& o : bClap[(size_t) b]) if (o.rise >= 7.0f && o.pk >= clapFloor && ! fullKickAt (pos (o))) { ++strong; strongMax = std::max (strongMax, o.pk); }
+            for (auto& o : bClap[(size_t) b]) if (o.rise >= 7.0f && o.pk >= clapFloor && ! fullKickAt (pos (o)) && rings (o)) { ++strong; strongMax = std::max (strongMax, o.pk); }
             if (strong < 2) continue;
             for (auto& o : bClap[(size_t) b])
             {
                 const double p = pos (o);
                 if (fullKickAt (p)) continue;
-                const bool ok = o.pk >= clapFloor && ((o.rise >= 7.0f && o.pk >= strongMax - 9.0f) || (o.rise >= 4.0f && o.pk >= strongMax - 6.0f && near (oSnr, p, 0.06, 4.0)));
-                if (ok) { at[(size_t) b].push_back (q (p, 0.125)); vel[(size_t) b].push_back (o.rise >= 7.0f ? 112 : 96); }
+                const bool ok = o.pk >= clapFloor && rings (o) && ((o.rise >= 7.0f && o.pk >= strongMax - 9.0f) || (o.rise >= 4.0f && o.pk >= strongMax - 6.0f && near (oSnr, p, 0.06, 4.0)));
+                if (ok) { at[(size_t) b].push_back (q (p, 0.125)); vel[(size_t) b].push_back (o.rise >= 7.0f ? 112 : 96); cpk[(size_t) b].push_back (o.pk); }
             }
         }
         for (int b = 0; b < nb; ++b)
-            if (repeats (at, b))
-                for (size_t i = 0; i < at[(size_t) b].size(); ++i) A.hits.push_back ({ Song::HitClap, at[(size_t) b][i], vel[(size_t) b][i], 0.25, 60 });
+        {
+            if (! repeats (at, b)) continue;
+            double sum = 0;
+            for (float v : cpk[(size_t) b]) sum += v;
+            const double prom = sum / (double) cpk[(size_t) b].size() - barMedian (eClap, b);
+            if (prom < kClapOut) { A.unsure[(size_t) b] |= 1; continue; }
+            for (size_t i = 0; i < at[(size_t) b].size(); ++i) A.hits.push_back ({ Song::HitClap, at[(size_t) b][i], vel[(size_t) b][i], 0.25, 60 });
+        }
     }
     // ---- snares: the snare band where no clap hit (a snare under a clap can't be told apart)
     {
@@ -1330,6 +1373,9 @@ void transcribeHits (const std::vector<float>& mono, double sr, Analysis& A)
         for (int b = 0; b < nb; ++b)
         {
             if (! repeats (at, b)) continue;
+            double sum = 0;
+            for (float v : pk[(size_t) b]) sum += v;
+            if (sum / (double) pk[(size_t) b].size() - barMedian (eSnr, b) < kSnareOut) { A.unsure[(size_t) b] |= 2; continue; }
             const float mx = *std::max_element (pk[(size_t) b].begin(), pk[(size_t) b].end());
             for (size_t i = 0; i < at[(size_t) b].size(); ++i)
                 A.hits.push_back ({ Song::HitSnare, at[(size_t) b][i], std::clamp ((int) std::lround (106 + (pk[(size_t) b][i] - mx) * 2.0), 80, 110), 0.25, 60 });
@@ -1339,6 +1385,7 @@ void transcribeHits (const std::vector<float>& mono, double sr, Analysis& A)
     // pattern that repeats
     {
         std::vector<std::vector<double>> at ((size_t) nb);
+        std::vector<std::vector<float>> tpk ((size_t) nb);
         for (int b = 0; b < nb; ++b)
         {
             float mx = -200;
@@ -1350,13 +1397,17 @@ void transcribeHits (const std::vector<float>& mono, double sr, Analysis& A)
                 const double p = q (pos (o), 0.25), inBeat = p - std::floor (p + 1e-6);
                 if (inBeat < 0.1 || (! at[(size_t) b].empty() && std::abs (at[(size_t) b].back() - p) < 0.01)) continue;   // on the beat: the kick
                 at[(size_t) b].push_back (p);
+                tpk[(size_t) b].push_back (o.pk);
                 if (std::abs (inBeat - 0.5) > 0.1) ++ea;
             }
-            if (ea < 3 || at[(size_t) b].size() < 4) at[(size_t) b].clear();
+            if (ea < 3 || at[(size_t) b].size() < 4) { at[(size_t) b].clear(); tpk[(size_t) b].clear(); }
         }
         for (int b = 0; b < nb; ++b)
         {
             if (! repeats (at, b)) continue;
+            double sum = 0;
+            for (float v : tpk[(size_t) b]) sum += v;
+            if (sum / (double) tpk[(size_t) b].size() - barMedian (eTom, b) < kTomOut) { A.unsure[(size_t) b] |= 4; continue; }
             for (double p : at[(size_t) b])
             {
                 const double inBeat = p - std::floor (p + 1e-6);
@@ -1507,6 +1558,67 @@ void transcribeHits (const std::vector<float>& mono, double sr, Analysis& A)
         // a bass line runs: a bar counts when a bar next to it has the same rhythm
         for (int b = 0; b < nb; ++b)
             if (raw[(size_t) b] && ((b > 0 && raw[(size_t) b - 1] == raw[(size_t) b]) || (b + 1 < nb && raw[(size_t) b + 1] == raw[(size_t) b]))) A.bassBar[(size_t) b] = raw[(size_t) b];
+    }
+    // the snare roll / build read bar by bar (parts.snareMask): confident only when its hits stand out in the snare band
+    A.snareSure.assign ((size_t) nb, false);
+    for (int b = 0; b < nb && b < (int) A.parts.size(); ++b)
+    {
+        const int m = A.parts[(size_t) b].snareMask;
+        if (m == 0) continue;
+        double sum = 0; int c = 0;
+        for (int k = 0; k < 16; ++k)
+        {
+            if (! ((m >> k) & 1)) continue;
+            const int i = (int) ((t0 + (b * 4 + k * 0.25 + A.hitOffset) * beatSec) * 1000.0);
+            if (i < 0 || i + 40 >= (int) eSnr.size()) continue;
+            float p = -200;
+            for (int q2 = i; q2 < i + 40; ++q2) p = std::max (p, eSnr[(size_t) q2]);
+            sum += p; ++c;
+        }
+        A.snareSure[(size_t) b] = c > 0 && sum / c - barMedian (eSnr, b) >= kSnareOut;
+        if (! A.snareSure[(size_t) b]) A.unsure[(size_t) b] |= 2;
+    }
+    // confident bars come in runs: a part kept in a bar only when a bar next to it kept it too (else: heard, not sure)
+    {
+        std::vector<std::array<bool, 3>> kept ((size_t) nb, { false, false, false });
+        for (auto& h : A.hits)
+            if (h.part <= Song::HitTom) { const int b = (int) std::floor (h.beat / 4.0 + 1e-6); if (b >= 0 && b < nb) kept[(size_t) b][(size_t) h.part] = true; }
+        auto alone = [&] (const Analysis::Hit& h)
+        {
+            if (h.part > Song::HitTom) return false;
+            const int b = (int) std::floor (h.beat / 4.0 + 1e-6);
+            if (b < 0 || b >= nb) return true;
+            const bool nbr = (b > 0 && kept[(size_t) b - 1][(size_t) h.part]) || (b + 1 < nb && kept[(size_t) b + 1][(size_t) h.part]);
+            if (! nbr) A.unsure[(size_t) b] |= 1 << h.part;
+            return ! nbr;
+        };
+        A.hits.erase (std::remove_if (A.hits.begin(), A.hits.end(), alone), A.hits.end());
+    }
+    // ---- the start and the end: the first sound after any noise lead-in, the first kick, the noise swell, the tail
+    {
+        const auto eAll = msEnvelope (mono, sr);
+        if (! eAll.empty())
+        {
+            std::vector<double> lv;
+            for (size_t i = 0; i < eAll.size(); i += 10) lv.push_back (eAll[i]);
+            const double ref = percentile (lv, 0.5);
+            int fs = -1;
+            for (int i = 0; i < (int) eAll.size(); ++i) if (eAll[(size_t) i] >= ref - 25.0) { fs = i; break; }
+            A.firstSoundSec = fs >= 0 ? fs / 1000.0 : -1.0;
+            A.firstKickSec = -1;
+            for (int k = 0; k < (int) A.beatCodes.size(); ++k)
+                if (A.beatCodes[(size_t) k] >= 1 || (k < (int) A.topKick.size() && A.topKick[(size_t) k])) { A.firstKickSec = t0 + (k + A.hitOffset) * beatSec; break; }
+            // a noise lead-in: audible (above -90 dB) for 0.2 s+ before the first sound
+            A.noiseFromSec = -1;
+            if (fs > 150)
+            {
+                int ns = -1;
+                for (int i = 0; i < fs; ++i) if (eAll[(size_t) i] > -90.0f) { ns = i; break; }
+                if (ns >= 0 && fs - ns >= 200) A.noiseFromSec = ns / 1000.0;
+            }
+            const double lastBarEnd = t0 + nb * 4 * beatSec, dur = (double) mono.size() / sr;
+            A.tailSec = std::max (0.0, dur - lastBarEnd);
+        }
     }
     // a bar with hardcore stabs: their ring lands in the tom band, so no toms there
     {

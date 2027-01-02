@@ -100,13 +100,16 @@ public:
     static int laneKeyBreak (int lane) { return lane; }
     static int laneKeyDrop (int uid) { return 1000 + uid; }
 
+    double midiLeadBeats (bool wholeSong) const;   // the lead-in the dragged MIDI carries (lines up with the file / the scratch lead-in)
+    juce::String leadText() const;                 // how to place a whole-song file that carries a lead-in
 private:
     void timerCallback() override;
     void rebuildEvents();
     void rebuildSounds();
     void finishAnalysis();
     bb::SampleRef soundFor (const juce::String& key, bb::Role role, double lenBeats) const;
-    juce::File writeMidi (const juce::String& name, const std::vector<std::pair<juce::String, std::vector<bb::Note>>>& tracks, double lengthBeats, bool multi);
+    juce::File writeMidi (const juce::String& name, const std::vector<std::pair<juce::String, std::vector<bb::Note>>>& tracks, double lengthBeats, bool multi, bool wholeSong = false);
+    void addLeadAndTail (std::vector<std::pair<juce::String, std::vector<bb::Note>>>& tracks) const;
     // the same tracks in the same order for every multi-track file: drop lanes first, then the breakdown-only lanes
     std::vector<std::pair<juce::String, std::vector<bb::Note>>> unifiedTracks (const std::vector<bb::Note>& dropNotes, const std::vector<bb::Note>& breakNotes, int breakBox = -1) const;
     bb::Role kickRoleForBreakNote (int breakBox, double beat) const;

@@ -1,6 +1,7 @@
 // Engine tests for Breakdown Builder (no JUCE).
-// g++ -O2 -std=c++17 -ISource -ITools Tools/EngineTest.cpp Source/Model.cpp Source/Analyzer.cpp Source/Generator.cpp Source/Synth.cpp -o EngineTest
-// ./EngineTest [full_track.wav] [8bar_clip.wav] [40bar_clip.wav]   (the WAVs are optional)
+// g++ -O2 -std=c++17 -ISource -ITools Tools/EngineTest.cpp Source/Model.cpp Source/Analyzer.cpp Source/Generator.cpp Source/Synth.cpp Source/LaneCards.cpp -o EngineTest
+// ./EngineTest [1 Restricted] [2 8-bar clip] [3 40-bar clip] [4 Bounce Back] [5 outro] [6 Tunnel Vision] [7 Crowd Operator]
+//              [8 The Age Of Love clip] [9 Time for Acid]   (all optional; run from the project folder so Tools/answers is found)
 #include "Analyzer.h"
 #include "Generator.h"
 #include "LaneCards.h"
@@ -1331,6 +1332,46 @@ int main (int argc, char** argv)
         for (int b2 = 42; b2 <= 56; ++b2) { dropVocal += v (b2); ++n; }
         CHECK (dropVocal <= 2, "Crowd Operator: no vocals found in the drop at 42-56 (%d)", dropVocal);
     }
+    if (argc > 9)
+    {
+        // Time for Acid (KI/KI): a noise swell before the first kick, the first sound half a beat off the beat; the intro's groove
+        WavData w;
+        CHECK (readWav (argv[9], w), "read Time for Acid");
+        auto a = analyseTrack (w.mono, w.sr);
+        Song song;
+        song.mode = Mode::File;
+        songFromAnalysis (song, a);
+        CHECK (std::abs (a.bpm - 146.0) < 0.5 && std::abs (song.firstKickSec - 0.86) < 0.03 && std::abs (song.firstSoundSec - 0.65) < 0.05,
+               "Time for Acid: 146 BPM, first sound %.2f s, first kick %.2f s", song.firstSoundSec, song.firstKickSec);
+        const double off = std::abs ((song.firstSoundSec - song.fileLeadSec) * song.bpm / 60.0 - std::round ((song.firstSoundSec - song.fileLeadSec) * song.bpm / 60.0));
+        CHECK (off > 0.4, "the first sound is half a beat off the beat (the auto-warp warning): %.2f", off);
+        const int ib = song.boxAtBar (0);
+        int nz = -1;
+        for (size_t i = 0; i < song.dropLanes.size(); ++i) if (song.dropLanes[i].role == Role::Noise) nz = (int) i;
+        const auto iv = generateBox (song, ib);
+        double nFrom = 99, nTo = -1;
+        for (auto& n : iv) if (n.lane == kNumBreakLanes + nz) { nFrom = std::min (nFrom, n.beat); nTo = std::max (nTo, n.beat + n.len); }
+        CHECK (nFrom < 0.1 && std::abs (nTo - 2.0) < 0.1, "the noise swell is on the Noise lane, into the first kick (beats %.2f-%.2f)", nFrom, nTo);
+        // the producer's corrected intro (Tools/answers, on his grid half a beat off): on the track's grid the kick on the
+        // beat, the open hat on the &, the closed hat on the a; with GROOVE LOCK no closed hat on the open hat's step
+        grooveLockBox (song, ib);
+        const auto lv = generateBox (song, ib);
+        int kOn = 0, kOff = 0, ohAnd = 0, ohOther = 0, chA = 0, chAnd = 0;
+        for (auto& n : lv)
+        {
+            const double at = n.beat + song.boxes[(size_t) ib].start * 4.0;
+            if (at < 4.0 || at >= 24.0) continue;   // bars 2-6 (the open hat drops out in bars 7-8, where the closed hat takes the &)
+            const double f = at - std::floor (at + 1e-6);
+            if (n.lane == BK_KickThin || n.lane == BK_Kick || n.lane == BK_KickTop) (f < 0.05 ? kOn : kOff)++;
+            if (n.lane == BK_OHat) (std::abs (f - 0.5) < 0.05 ? ohAnd : ohOther)++;
+            if (n.lane == BK_CHat) { chA += std::abs (f - 0.75) < 0.05; chAnd += std::abs (f - 0.5) < 0.05; }
+        }
+        CHECK (kOn >= 20 && kOff == 0, "Time for Acid intro: the kick on the beat (%d, %d off it)", kOn, kOff);
+        CHECK (ohAnd >= 20 && ohOther == 0, "the open hat on the & (%d, %d elsewhere)", ohAnd, ohOther);
+        int chOnOpen = 0;
+        for (auto& n : lv) if (n.lane == BK_CHat) for (auto& m : lv) chOnOpen += m.lane == BK_OHat && std::abs (m.beat - n.beat) < 0.02;
+        CHECK (chA >= 20 && chAnd == 0 && chOnOpen == 0, "the closed hat on the a, never on the open hat's & (%d on the a, %d on the &)", chA, chAnd);
+    }
     if (argc > 8)
     {
         // The Age Of Love (Charlotte de Witte & Enrico Sangiuliano remix), intro + first drop: top kicks (the drop kick's
@@ -1441,6 +1482,22 @@ int main (int argc, char** argv)
             for (int l = 0; l < numBreakRows (song); ++l) n += ! laneCard (song, ib, l).empty();
             CHECK (n == (int) song.dropLanes.size() + numBreakRows (song), "every lane has a card (%d)", n);
         }
+        // confident or nothing: Restricted's 40-bar breakdown keeps no uncertain claps or toms (a faint dot says they were heard)
+        {
+            WavData w2;
+            if (readWav (argv[1], w2))
+            {
+                auto a2 = analyseTrack (w2.mono, w2.sr);
+                Song r;
+                r.mode = Mode::File;
+                songFromAnalysis (r, a2);
+                const int fb = r.boxAtBar (60);
+                int claps = 0, toms = 0;
+                for (auto& h : r.learnedHits)
+                    if (h.beat >= r.boxes[(size_t) fb].start * 4.0 && h.beat < (r.boxes[(size_t) fb].start + r.boxes[(size_t) fb].len) * 4.0) { claps += h.part == Song::HitClap; toms += h.part == Song::HitTom; }
+                CHECK (claps == 0 && toms == 0 && laneHeardUnsure (r, fb, BK_Toms), "Restricted 57-96: no uncertain claps (%d) or toms (%d); the toms lane shows 'heard, not sure'", claps, toms);
+            }
+        }
         // the earlier tracks have no top kicks (their results stay as they were)
         for (int t : { 1, 6, 7 })
         {
@@ -1469,6 +1526,93 @@ int main (int argc, char** argv)
             for (auto& n : generateBox (s, (int) i)) notes += n.lane == vc || n.lane == kNumBreakLanes + vc;
         }
         CHECK (notes == 0 && isExtraBreakLane (s, kNumBreakLanes + vc), "Vocal Chop stays empty everywhere, even ticked IN (%d notes)", notes);
+    }
+    std::printf ("Velocity shapes, GROOVE LOCK, Noise\n");
+    {
+        Song s;
+        s.mode = Mode::Scratch;
+        applyTemplate (s, "Hard techno track");
+        int di = -1;
+        for (size_t i = 0; i < s.boxes.size(); ++i) if (s.boxes[i].type == BoxType::Drop && s.boxes[i].len >= 16) { di = (int) i; break; }
+        int ch = -1, noise = -1;
+        for (size_t i = 0; i < s.dropLanes.size(); ++i) { if (s.dropLanes[i].role == Role::ClosedHat) ch = (int) i; if (s.dropLanes[i].role == Role::Noise) noise = (int) i; }
+        CHECK (noise == (int) s.dropLanes.size() - 1 && s.leadInBeats == 2.0 && s.tailBeats == 2.0, "Noise is the last lane; from scratch a 1/2-bar lead-in and tail");
+        auto vels = [&] () { std::vector<std::pair<double, int>> v; for (auto& n : generateBox (s, di)) if (n.lane == ch) v.push_back ({ n.beat, n.vel }); std::sort (v.begin(), v.end()); return v; };
+        const auto base = vels();
+        auto& ls = editLaneSet (s, di, ch);
+        ls.velShape = 1;
+        auto flat = vels();
+        bool allSame = ! flat.empty();
+        for (auto& x : flat) allSame = allSame && x.second == flat.front().second;
+        CHECK (allSame && flat.size() == base.size(), "Flat: every hit at one velocity (%d)", flat.empty() ? 0 : flat.front().second);
+        ls.velShape = 2; ls.velRate = 2; ls.velDepth = 50; ls.velWave = 0; ls.velHum = 0; ls.velPhase = 0;
+        auto wavy = vels();
+        // sine over a bar: the start of each bar quietest, the middle loudest
+        double lo = 0, hi = 0; int nl = 0, nh = 0;
+        for (size_t i = 0; i < wavy.size() && i < base.size(); ++i)
+        {
+            const double ph = std::fmod (wavy[i].first + s.boxes[(size_t) di].start * 4.0, 4.0);
+            const double ratio = (double) wavy[i].second / std::max (1, base[i].second);
+            if (ph < 0.6) { lo += ratio; ++nl; } else if (ph > 1.6 && ph < 2.4) { hi += ratio; ++nh; }
+        }
+        CHECK (nl > 0 && nh > 0 && hi / nh > 0.9 && lo / nl < 0.7, "Wavy (1 bar, sine, 50 %%): %.2f at the bar's start, %.2f in its middle", nl ? lo / nl : 0, nh ? hi / nh : 0);
+        ls.velShape = 3; ls.velDepth = 60;
+        auto ramp = vels();
+        double first = 0, last = 0; int nf = 0, nla = 0;
+        for (size_t i = 0; i < ramp.size() && i < base.size(); ++i) { const double r = (double) ramp[i].second / std::max (1, base[i].second); if (ramp[i].first < 8) { first += r; ++nf; } else if (ramp[i].first >= s.boxes[(size_t) di].len * 4.0 - 8) { last += r; ++nla; } }
+        CHECK (nf && nla && last / nla > first / nf + 0.3, "Ramp Up: %.2f at the start, %.2f at the end", nf ? first / nf : 0, nla ? last / nla : 0);
+        ls.velShape = 6; ls.altSoft = 50; ls.altEvery = 0; ls.altSoftFirst = false;
+        auto alt = vels();
+        int ok = 0;
+        for (size_t i = 0; i + 1 < alt.size() && i + 1 < base.size(); i += 2) ok += (double) alt[i + 1].second / std::max (1, base[i + 1].second) < 0.6 && (double) alt[i].second / std::max (1, base[i].second) > 0.9;
+        CHECK (ok >= (int) alt.size() / 2 - 2, "Alternate every hit: loud, soft, loud, soft (%d of %zu pairs)", ok, alt.size() / 2);
+        ls.velShape = 5; ls.accent = accentPresets()[2].second;   // Chiggity: the & loud, the e soft
+        auto acc = vels();
+        double e = 0, a = 0; int ne = 0, na = 0;
+        for (size_t i = 0; i < acc.size() && i < base.size(); ++i)
+        {
+            const int st = (int) std::lround ((acc[i].first + s.boxes[(size_t) di].start * 4.0) * 4.0) % 4;
+            const double r = (double) acc[i].second / std::max (1, base[i].second);
+            if (st == 1) { e += r; ++ne; } else if (st == 2) { a += r; ++na; }
+        }
+        CHECK (ne && na && a / na > e / ne + 0.3, "Accent Pattern (Chiggity): the & %.2f, the e %.2f", na ? a / na : 0, ne ? e / ne : 0);
+        ls.velShape = 0;
+        CHECK (vels() == base, "Humanised (the default): the notes as generated");
+        // GROOVE LOCK on a scratch drop: every lane one groove per 8-bar section, fills kept, undo
+        const auto before = generateBox (s, di);
+        const int c = grooveLockBox (s, di);
+        const auto after = generateBox (s, di);
+        bool oneGroove = true;
+        for (int lane = 0; lane < (int) s.dropLanes.size(); ++lane)
+        {
+            const Role r = s.dropLanes[(size_t) lane].role;
+            if (isKickRole (r) || isBassRole (r) || r == Role::Riser || r == Role::Crash || r == Role::Impact || r == Role::RevCrash || r == Role::Downlifter || r == Role::Noise || r == Role::Acid || r == Role::ScreechRiser) continue;
+            for (int sec = 0; sec * 8 < s.boxes[(size_t) di].len; ++sec)
+            {
+                std::set<std::set<int>> pats;
+                for (int bar = sec * 8; bar < std::min (s.boxes[(size_t) di].len, sec * 8 + 8); ++bar)
+                {
+                    if (bar % 4 == 3 || bar == s.boxes[(size_t) di].len - 1) continue;
+                    std::set<int> st;
+                    // binned like the generator does (a hit nudged a hair early still belongs to its step)
+                    for (auto& n : after) if (n.lane == lane && n.beat >= bar * 4.0 - 0.125 && n.beat < bar * 4.0 + 4.0 - 0.125) st.insert ((int) std::lround ((n.beat - bar * 4.0) * 4.0));
+                    if (! st.empty()) pats.insert (st);
+                }
+                oneGroove = oneGroove && pats.size() <= 1;
+            }
+        }
+        int chOnOh = 0;
+        int oh = -1;
+        for (size_t i = 0; i < s.dropLanes.size(); ++i) if (s.dropLanes[i].role == Role::OpenHat) oh = (int) i;
+        for (auto& n : after) if (n.lane == ch) for (auto& m : after) chOnOh += m.lane == oh && std::abs (m.beat - n.beat) < 0.02;
+        CHECK (s.boxes[(size_t) di].lockOn && oneGroove && chOnOh == 0, "GROOVE LOCK on a drop: one groove per lane per 8-bar section, no closed hat on the open hat (%d changes)", c);
+        undoGrooveLock (s, di);
+        CHECK (generateBox (s, di).size() == before.size() && ! s.boxes[(size_t) di].lockOn, "UNDO LOCK");
+        // REPAIR and GROOVE LOCK together: each keeps its own undo
+        repairBox (s, di); grooveLockBox (s, di);
+        undoGrooveLock (s, di);
+        CHECK (s.boxes[(size_t) di].repMode == 1 && ! s.boxes[(size_t) di].lockOn, "REPAIR stays when GROOVE LOCK is undone");
+        undoRepair (s, di);
     }
     std::printf ("REPAIR\n");
     {

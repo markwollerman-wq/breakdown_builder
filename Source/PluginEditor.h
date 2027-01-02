@@ -17,8 +17,10 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override { dragging = false; }
+    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu() && onRightClick) onRightClick(); }
     juce::String text;
     bool active = true;
+    std::function<void()> onRightClick;
 private:
     std::function<juce::File()> make;
     bool dragging = false;
@@ -83,6 +85,7 @@ class LaneGrid : public juce::Component, public juce::FileDragAndDropTarget
 public:
     LaneGrid (BbEditor& e, BbProcessor& p);
     void repair (int mode);  // 1 fill gaps, 2 straighten, 0 undo
+    void grooveLock (bool on);
     void rebuild();          // lanes or box changed
     void refreshNotes();     // notes changed
     void paint (juce::Graphics&) override;
@@ -114,7 +117,7 @@ private:
     bool dropBox = false;
     int hoverRow = -1;
     std::unique_ptr<juce::FileChooser> chooser;
-    MenuButton repairBtn { "REPAIR" };
+    MenuButton repairBtn { "REPAIR" }, lockBtn { "GROOVE LOCK" };
     static constexpr int nameW = 300, headerH = 20;
 };
 
@@ -132,7 +135,7 @@ private:
     BbEditor& ed;
     BbProcessor& proc;
     juce::Label title;
-    juce::TextButton back { "<" }, dice { "DICE" }, fwd { ">" }, reset { "RESET" }, apply { "ALL DROPS" };
+    juce::TextButton back { "<" }, dice { "DICE" }, fwd { ">" }, reset { "RESET" }, apply { "ALL DROPS" }, vel { "VEL" };
     juce::Label diceLbl;
     std::array<juce::Slider, kNum> knobs;
     std::array<juce::Label, kNum> labels;

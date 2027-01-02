@@ -357,6 +357,7 @@ void Sounds::build (double sampleRate, double bpm, double revCrashBeats)
     set (Role::Vocal, vocal (sr));
     set (Role::VocalChop, vocal (sr));
     set (Role::Riser, sweepSound (sr, (int) (sr * 4.0), true));
+    set (Role::Noise, sweepSound (sr, (int) (sr * 2.0), true));   // the lead-in noise swell
     set (Role::Downlifter, sweepSound (sr, (int) (sr * 2.0), false));
     // reverse crash: a crash played backwards, exactly revCrashBeats long so it ends on the drop
     {

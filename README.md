@@ -142,6 +142,24 @@ The **REPAIR** button (top right of the lane panel, on breakdowns and drops) mak
 - **UNDO REPAIR** (the button again, right-click → Undo, or Cmd+Z). Locked, muted and your-own-pattern lanes aren't touched. Saved with the set.
 - On Bounce Back's breakdown REPAIR took the toms to 36/36 and the snare from 14 to 18 of 20 hits.
 
+## GROOVE LOCK
+
+**GROOVE LOCK** sits next to REPAIR and works on its own or together with it (each has its own undo). Each 8-bar section becomes **one groove every lane follows**: every lane plays the pattern most bars of the section agree on, hits off the 16th grid snap onto it, and the lanes lock together (no closed hat on the open hat's step, an open hat sitting on the kick moves to the off-beat, no kick under a hardcore stab). The groove can change from one section to the next; phrase-end bars keep their fills; a bar where a lane is silent stays silent (a drop-out isn't filled in). Added hits are outlined, removed ones faint. **UNDO LOCK** (the button again) takes it off. Saved with the set.
+
+## Confident or nothing
+
+Learning keeps things simple and groovy: a part is only copied when the detector is really sure of it (a clap or snare has to stand 8 dB over the bar, toms 7.5 dB, and come in runs of bars; a clap also has to ring, so a thin kick's click isn't a clap). Anything heard but not sure is left out, and a **faint dot** next to the lane's name says so; tick **IN** to get that lane's standard groove there and shape it with the lane settings.
+
+## Lead-in, tail and the Noise lane
+
+- **Learned track:** the noise swell before the first downbeat goes on the **Noise** lane (always the bottom track), and the tail after the outro too. The status line says where bar 1 sits in the file. Whole-song files start where the audio file starts, so they line up with the audio clip at the same position (right-click a drag button to turn that off). If the first sound isn't on a beat, it warns you: Ableton's auto-warp puts 1.1.1 on the first sound, so right-click the first kick in the clip and choose **Set 1.1.1 Here** (Time for Acid: the first sound is at 0.65 s, half a beat before the first kick at 0.86 s).
+- **From scratch:** whole-song files get a ½-bar lead-in (the Noise swell) and a ½-bar tail; right-click a drag button for none / ½ bar / 1 bar. Drop the file that much before bar 1.
+- Single-box clips never carry a lead-in.
+
+## Velocity shapes
+
+The **VEL** button in the lane panel (per lane, per box; **apply to all** copies it to every lane) picks how the hits' velocities move: **Humanised** (the default), **Flat**, **Wavy** (rate, depth, sine/triangle/saw/square, phase), **Ramp Up / Ramp Down** (over the box), **Accent Pattern** (16 or 32 steps you draw; built-in presets On-beat, Off-beat, Chiggity, 3 over 4, Build; your own saved in Music/WOLLER/Breakdown Builder/Accent Presets.txt) and **Alternate** (every hit the lane plays, loud/soft, every N, start soft or loud). Humanise goes on top. The shape follows the song position, so it carries across boxes. The button shows the shape's short name.
+
 ## Your own patterns
 
 Have a groove you like better? Put your own pattern on a lane and the plugin plays it **wherever that lane plays**. The engine still decides *where* (energy, build-ups, strip-outs, Comes In At, learned bars); your pattern is *what* plays there.
@@ -185,7 +203,7 @@ A breakdown box lists every track, in the same order as the drops. The breakdown
 - **Drops drag: This section** (bottom right): drop boxes drag just the selected box instead, as a clip covering only its bars, like a breakdown, with the same notes as that part of the whole-song clip. Drop it at the box's first bar (shown in the plugin). DRAG ALL LANES then gives all lanes of just that box, and it works on the mix check too. Handy for re-dicing one drop: drop the new section over the old one.
 - **Breakdown boxes:** each lane drags out just that breakdown, as its own clip covering only the breakdown's bars. Drop it at the breakdown's first bar (shown in the plugin) **onto the same track as that sound's drop clip**: the drop clips leave a gap there, so it fills the gap and nothing is overwritten.
 - **DRAG ALL LANES:** every lane in one multi-track MIDI file. It's the whole song (drops only, from bar 1) on a drop box, or this breakdown (at its bar) on a breakdown box.
-- **Every multi-track file has the same tracks in the same order**, blank where a box has nothing: every enabled drop lane in the lane manager's order (the four kick lanes first, then Kick Thin, Hardcore Stabs, Bass, Mid Bass and Rumble), then the breakdown-only sounds (Riser, Reverse Crash, Downlifter): 34 tracks by default (Kick Top after Kick Thin; Bass Full, Bass Wide, Bass Punchy, then Rumble; Screech Riser, Acid, Vocal Chop and Vocal after Screech Stab). So the breakdown's kick lands on the kick track of the next drop, its snare on the Snare track, and so on. A breakdown note on a drop lane's track uses that lane's MIDI note. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
+- **Every multi-track file has the same tracks in the same order**, blank where a box has nothing: every enabled drop lane in the lane manager's order (the four kick lanes first, then Kick Thin, Hardcore Stabs, Bass, Mid Bass and Rumble), then the breakdown-only sounds (Riser, Reverse Crash, Downlifter): 35 tracks by default, Noise always at the bottom (Kick Top after Kick Thin; Bass Full, Bass Wide, Bass Punchy, then Rumble; Screech Riser, Acid, Vocal Chop and Vocal after Screech Stab). So the breakdown's kick lands on the kick track of the next drop, its snare on the Snare track, and so on. A breakdown note on a drop lane's track uses that lane's MIDI note. Ableton should give each lane its own track when you drop it; if your Live version doesn't, drag the lanes one by one.
 - **Empty lanes (bottom right):** Ableton skips tracks with no notes when you drag in a multi-track file, which would shift every lane below. So every empty lane gets a keep-alive and arrives as its own clip:
   - **Silent message** (default): one controller message that does nothing (CC 20). Empty lanes arrive as empty clips, with no sound.
   - **Tiny note:** if lanes still shift with the silent message, choose this. Each empty lane gets one note on the lowest key (C-2) at velocity 1, one tick long.
@@ -238,13 +256,14 @@ cmake --build build --config Release --target BreakdownBuilder_VST3
 ```
 Engine tests (detection, every generator and setting, editing, sounds, a render-and-learn-back round trip). The WAVs are optional:
 ```
-g++ -O2 -std=c++17 -ISource -ITools Tools/EngineTest.cpp Source/Model.cpp Source/Analyzer.cpp Source/Generator.cpp Source/Synth.cpp -o EngineTest
-./EngineTest [full_track.wav] [8bar_breakdown.wav] [40bar_breakdown.wav]
+g++ -O2 -std=c++17 -ISource -ITools Tools/EngineTest.cpp Source/Model.cpp Source/Analyzer.cpp Source/Generator.cpp Source/Synth.cpp Source/LaneCards.cpp -o EngineTest
+./EngineTest [full_track.wav] [8bar_breakdown.wav] [40bar_breakdown.wav] [more tracks: see the top of Tools/EngineTest.cpp]
 ```
 Plugin tests: add `-DBB_BUILD_TESTS=ON`, then run `BbTest out full_track.wav [8bar.wav 40bar.wav]`. It checks learning from a file and live, MIDI files, preview (box, track under, with Ableton), samples, shapes, dice, scratch mode, and saving and reopening the set, then saves screenshots.
 
 ## Versions
 
+- **v1.11.0:** GROOVE LOCK (one groove per 8-bar section, all lanes in sync; separate from REPAIR). Confident-or-nothing learning (unsure claps, snares and toms left out, shown by a faint dot). Lead-in and tail: the learned noise swell on a new Noise lane at the bottom, whole-song MIDI lined up with the audio file, the first-downbeat info and the auto-warp warning; from scratch a ½-bar lead-in and tail. Velocity shapes per lane (Humanised, Flat, Wavy, Ramps, Accent Pattern with presets, Alternate). 35 tracks.
 - **v1.10.0:** Bass layers: Bass Full (was Bass), Bass Wide (was Mid Bass), new Bass Punchy; the bass rhythm learned bar by bar and written on the three layers in the track's key; cards from the producer's settings. 34 tracks.
 - **v1.9.0:** Kick Top lane (learned top kicks, layered drops, breakdown options), 33 tracks. Lane cards with Ableton stock devices, settings, routing and what was learned. Claps need to be loud enough (a bass note's overtones aren't claps). Filter openings learned.
 - **v1.8.0:** Breakdown copying hears more: claps anywhere, toms, thin kicks under "no kick" bars, hardcore stabs (no more fake kicks), the riser, and the screech riser's notes (exact pitches, rhythm). REPAIR button (Fill Gaps / Straighten, outlined and faint highlights, undo). Answer-key tests against the producer's MIDI.

@@ -54,6 +54,11 @@ struct Analysis
     double hitOffset = 0;                     // where the hits' attacks sit against the beat grid (beats)
     std::vector<bool> topKick;                // per beat: a top kick (the drop kick's click and body, no low end)
     bool kickTopLayer = false;                // the drop kick is the top kick with a sub layered under it
+    double firstSoundSec = -1, firstKickSec = -1;   // the first sound after any noise lead-in; the first kick
+    double noiseFromSec = -1;                 // a noise swell before the first kick (from here), -1 = none
+    double tailSec = 0;                       // audio after the last bar (reverb, noise)
+    std::vector<int> unsure;
+    std::vector<bool> snareSure;              // per bar: the snare roll read from parts stands out (else it isn't copied)                  // per bar: parts heard but not confidently (clap 1, snare 2, toms 4)
     std::vector<int> bassBar;                 // per bar: which of the e (1), & (2), a (4) the bass plays; 7 = rolling 16ths, 0 = none heard
     // the screech band every 16th: its pitch (MIDI, -1 none), how clearly pitched, level (dB), a new attack
     std::vector<int> scrPitch;

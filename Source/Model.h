@@ -41,12 +41,12 @@ BoxType breakTypeForLength (int bars);   // 1-3 Small mini, 4-6 Mini, 7-12 Fille
 // ---------------------------------------------------------------- sound roles and lanes
 enum class Role { Kick, KickThin, Snare, Clap, Toms, ClosedHat, OpenHat, Ride, GhostSnare, Rim, Shaker, Conga, Cowbell,
                   Tambourine, MetalHit, Crash, Impact, Stab, Riser, RevCrash, Downlifter,
-                  KickSecondary, KickThird, KickRolling, Bass, MidBass, HardcoreStab, ScreechRiser, Rumble, Acid, Vocal, VocalChop, KickTop, BassPunchy, Count };   // Bass = Bass Full, MidBass = Bass Wide
+                  KickSecondary, KickThird, KickRolling, Bass, MidBass, HardcoreStab, ScreechRiser, Rumble, Acid, Vocal, VocalChop, KickTop, BassPunchy, Noise, Count };   // Bass = Bass Full, MidBass = Bass Wide
 inline bool isKickRole (Role r) { return r == Role::Kick || r == Role::KickSecondary || r == Role::KickThird || r == Role::KickRolling; }
 inline bool isBassRole (Role r) { return r == Role::Bass || r == Role::MidBass || r == Role::BassPunchy; }
 inline bool isMarkerRole (Role r) { return r == Role::Crash || r == Role::Impact || r == Role::Toms || r == Role::Riser || r == Role::RevCrash || r == Role::Downlifter; }
 // lanes the Dice lanes switch can bring in or leave out (not the backbone: kicks, bass, closed hat, clap; not the markers)
-inline bool isDiceOptional (Role r) { return ! isKickRole (r) && ! isBassRole (r) && ! isMarkerRole (r) && r != Role::ClosedHat && r != Role::Clap && r != Role::KickThin && r != Role::ScreechRiser && r != Role::Rumble && r != Role::Acid && r != Role::Vocal && r != Role::VocalChop && r != Role::KickTop; }
+inline bool isDiceOptional (Role r) { return ! isKickRole (r) && ! isBassRole (r) && ! isMarkerRole (r) && r != Role::ClosedHat && r != Role::Clap && r != Role::KickThin && r != Role::ScreechRiser && r != Role::Rumble && r != Role::Acid && r != Role::Vocal && r != Role::VocalChop && r != Role::KickTop && r != Role::Noise; }
 const char* roleName (Role);
 const char* roleId (Role);
 Role roleFromId (const std::string&);
@@ -113,7 +113,19 @@ struct LaneSet
     uint32_t seed = 0;     // lane dice (0 = the box's own pattern)
     std::vector<uint32_t> hist;
     int histPos = 0;
-    bool isDefault() const { return energy < 0 && variation < 0 && density == 100 && level == 100 && pitch == 0 && entry == 0 && seed == 0 && rate == 0; }
+    // velocity shape: 0 Humanised (as generated), 1 Flat, 2 Wavy, 3 Ramp Up, 4 Ramp Down, 5 Accent Pattern, 6 Alternate
+    int velShape = 0;
+    int velRate = 2;       // Wavy: 0 = 1 beat, 1 = 1/2 bar, 2 = 1 bar, 3 = 2 bars, 4 = 4 bars, 5 = 8 bars
+    int velDepth = 30;     // Wavy / Ramp: how far it dips (%)
+    int velWave = 0;       // Wavy: 0 sine, 1 triangle, 2 saw, 3 random smooth
+    int velPhase = 0;      // Wavy: where it starts (0-100 % of a cycle)
+    int velHum = 10;       // a little random on top (%), not on Flat
+    std::vector<int> accent;   // Accent Pattern: 16 or 32 steps (16ths), 0-100 %
+    int altSoft = 75;      // Alternate: the soft level (%)
+    int altEvery = 0;      // Alternate: 0 every hit, 1 16th, 2 8th, 3 beat, 4 bar
+    bool altSoftFirst = false;
+    bool velDefault() const { return velShape == 0; }
+    bool isDefault() const { return energy < 0 && variation < 0 && density == 100 && level == 100 && pitch == 0 && entry == 0 && seed == 0 && rate == 0 && velDefault(); }
 };
 void laneDiceNew (LaneSet&, uint32_t salt);
 bool laneDiceBack (LaneSet&);
@@ -140,6 +152,9 @@ struct Box
     // REPAIR: hits added and taken out (lane = the row in this box), on top of what the box plays; empty = not repaired
     std::vector<Note> repAdd, repDel;
     int repMode = 0;                   // 0 not repaired, 1 fill gaps, 2 straighten
+    // GROOVE LOCK: on top of REPAIR (its own undo)
+    std::vector<Note> lockAdd, lockDel;
+    bool lockOn = false;
 
     double get (const std::string& key) const;
     int geti (const std::string& key) const { return (int) std::lround (get (key)); }
@@ -187,7 +202,14 @@ struct Song
     std::string topBeats;              // learned: per beat '1' = a top kick (the kick's click and body, no low end)
     bool kickTopLayer = false;         // learned: the drop kick is that top kick with a sub under it (layer Kick Top in the drops)
     std::vector<std::pair<int, int>> filterOpens;
-    std::string bassBars;              // learned: per bar '0' + which of the e (1), & (2), a (4) the bass plays ('7' rolling 16ths, '0' none heard)   // learned: bars (0-based) where a dark, low-passed stretch opens up (from, to)
+    std::string bassBars;
+    std::string unsureBars;            // learned: per bar '0' + parts heard but not confidently (clap 1, snare 2, toms 4)
+    // lead-in and tail: from scratch 1/2 bar each (the Noise lane swells in and fades out); learned from the file
+    double leadInBeats = 2.0, tailBeats = 2.0;
+    double fileLeadSec = 0;            // learned: where bar 1 sits in the file (the MIDI lines up with the file)
+    double firstSoundSec = -1, firstKickSec = -1;   // learned: the first sound after the noise, the first kick
+    double noiseFromBeat = -1, noiseToBeat = -1;    // learned: the noise swell into the first kick (song beats), -1 = none
+    bool alignToFile = true;           // learned tracks: the dragged MIDI includes the file's lead-in              // learned: per bar '0' + which of the e (1), & (2), a (4) the bass plays ('7' rolling 16ths, '0' none heard)   // learned: bars (0-based) where a dark, low-passed stretch opens up (from, to)
     // your own patterns, loaded from MIDI files (kept with the set)
     struct UserPattern
     {

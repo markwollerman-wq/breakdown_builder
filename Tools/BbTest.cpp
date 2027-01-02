@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.10.0", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.11.0", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -218,7 +218,7 @@ int main (int argc, char** argv)
         auto md = readMidi (fd);
         double firstTick = 0;
         check (md != nullptr && countNoteOns (*md->getTrack (0), &firstTick) == hats && hats > 0, "whole-song closed hat: " + juce::String (hats) + " notes");
-        check (std::abs (firstTick - firstHat * 960.0) < 2 && firstHat >= 8 * 4, "first hat lands in the first drop (bar " + juce::String (firstHat / 4 + 1, 2) + ")");
+        check (std::abs (firstTick - (firstHat + p.midiLeadBeats (true)) * 960.0) < 2 && firstHat >= 8 * 4, "first hat lands in the first drop (bar " + juce::String (firstHat / 4 + 1, 2) + ")");
         bool inBreak = false;
         for (int i = 0; md && i < md->getTrack (0)->getNumEvents(); ++i)
         {
@@ -423,7 +423,13 @@ int main (int argc, char** argv)
         patDrops = bb::setUserPattern (p.song, di, ohLane, pi, 1);
         // a breakdown repaired, to come back with the set
         for (size_t i = 0; i < p.song.boxes.size(); ++i) if (bb::isBreak (p.song.boxes[i].type) && p.song.boxes[i].len >= 8) { repBox = (int) i; break; }
-        if (repBox >= 0) bb::repairBox (p.song, repBox);
+        if (repBox >= 0) { bb::repairBox (p.song, repBox); bb::grooveLockBox (p.song, repBox); }
+        {
+            // a velocity shape on the open hat in the first drop
+            auto& vl = bb::editLaneSet (p.song, di, ohLane);
+            vl.velShape = 5; vl.accent = { 100, 40, 80, 40, 100, 40, 80, 40, 100, 40, 80, 40, 100, 40, 80, 40 }; vl.velHum = 3;
+            p.song.alignToFile = false;
+        }
         p.songChanged();
         check (patDrops > 0 && bb::userPatternFor (p.song, di, ohLane) == pi, "pattern on the open hat in every drop (" + juce::String (patDrops) + " boxes)");
         dir.deleteRecursively();
@@ -445,6 +451,18 @@ int main (int argc, char** argv)
             for (size_t i = 0; i < p2.song.boxes.size(); ++i) n += bb::userPatternFor (p2.song, (int) i, ohLane) >= 0 && bb::isDropType (p2.song.boxes[i].type);
             check (p2.song.patterns.size() == p.song.patterns.size() && ! p2.song.patterns.empty() && p2.song.patterns[0].notes.size() == p.song.patterns[0].notes.size()
                    && p2.song.patterns[0].humanise == p.song.patterns[0].humanise && n == patDrops, "your patterns and where they play are saved with the set");
+        }
+        {
+            int di2 = -1;
+            for (size_t i = 0; i < p2.song.boxes.size(); ++i) if (p2.song.boxes[i].type == bb::BoxType::Drop) { di2 = (int) i; break; }
+            const auto& a = bb::editLaneSet (p.song, di2, ohLane);
+            const auto& b = bb::editLaneSet (p2.song, di2, ohLane);
+            check (b.velShape == 5 && b.accent == a.accent && b.velHum == 3, "the velocity shape (Accent Pattern) is saved with the set");
+            check (repBox < 0 || (p2.song.boxes[(size_t) repBox].lockOn && p2.song.boxes[(size_t) repBox].lockAdd.size() == p.song.boxes[(size_t) repBox].lockAdd.size()
+                                  && p2.song.boxes[(size_t) repBox].lockDel.size() == p.song.boxes[(size_t) repBox].lockDel.size() && p2.song.boxes[(size_t) repBox].repMode == 1),
+                   "REPAIR and GROOVE LOCK are saved with the set");
+            check (! p2.song.alignToFile && std::abs (p2.song.fileLeadSec - p.song.fileLeadSec) < 1e-6 && std::abs (p2.song.firstKickSec - p.song.firstKickSec) < 1e-6
+                   && std::abs (p2.song.leadInBeats - p.song.leadInBeats) < 1e-6, "where bar 1 sits in the file and the lining-up choice are saved with the set");
         }
         check (p2.song.learnedHits.size() == p.song.learnedHits.size() && ! p.song.learnedHits.empty(), "the transcribed hits are saved with the set (" + juce::String ((int) p.song.learnedHits.size()) + ")");
         {
@@ -575,6 +593,29 @@ int main (int argc, char** argv)
         int kicks = 0;
         for (auto& n : bb::wholeSongDrops (p.song)) kicks += n.lane == 0;
         check (mf != nullptr && countNoteOns (*mf->getTrack (0)) == kicks && kicks > 100, "scratch: whole-song kick lane " + juce::String (kicks) + " notes");
+        {
+            // from scratch: a 1/2-bar lead-in (the Noise lane swells into bar 1) and a 1/2-bar tail
+            double firstKick = 1e9;
+            for (int i = 0; mf && i < mf->getTrack (0)->getNumEvents(); ++i) { const auto& m = mf->getTrack (0)->getEventPointer (i)->message; if (m.isNoteOn()) firstKick = juce::jmin (firstKick, m.getTimeStamp()); }
+            auto fsm = readMidi (p.fullSongMidiForDrag());
+            double nzFrom = 1e9, nzTo = -1, lastOther = 0;
+            juce::String lastName;
+            for (int t = 1; fsm && t < fsm->getNumTracks(); ++t)
+            {
+                juce::String nm;
+                for (int i = 0; i < fsm->getTrack (t)->getNumEvents(); ++i) { const auto& m = fsm->getTrack (t)->getEventPointer (i)->message; if (m.isTrackNameEvent()) nm = m.getTextFromTextMetaEvent(); }
+                lastName = nm;
+                for (int i = 0; i < fsm->getTrack (t)->getNumEvents(); ++i)
+                {
+                    const auto& m = fsm->getTrack (t)->getEventPointer (i)->message;
+                    if (nm == "Noise" && m.isNoteOn()) nzFrom = juce::jmin (nzFrom, m.getTimeStamp());
+                    if (nm == "Noise" && m.isNoteOff()) nzTo = juce::jmax (nzTo, m.getTimeStamp());
+                    if (nm != "Noise" && m.isNoteOn()) lastOther = juce::jmax (lastOther, m.getTimeStamp());
+                }
+            }
+            check (std::abs (firstKick - 2 * 960.0) < 1 && lastName == "Noise" && nzFrom < 1 && nzTo > lastOther,
+                   "scratch whole-song MIDI: the Noise swell from beat 0, bar 1's kick at beat 2, a tail after the last hit, Noise the bottom track (kick at " + juce::String (firstKick / 960.0) + ", noise " + juce::String (nzFrom / 960.0) + "-" + juce::String (nzTo / 960.0) + ", last hit " + juce::String (lastOther / 960.0) + ", bottom " + lastName + ")");
+        }
         host.bpm = 140.0;
         buf.clear();
         p.processBlock (buf, midi);
@@ -638,6 +679,14 @@ int main (int argc, char** argv)
             check (pv.song.boxes[(size_t) fb].repMode == 1, "REPAIR on the breakdown shown in the editor");
             bb::undoRepair (pv.song, fb);
             be->edited();
+            // GROOVE LOCK on the same breakdown
+            bb::grooveLockBox (pv.song, fb);
+            be->edited();
+            pump (150);
+            snapshot (*ed, outDir.getChildFile ("screenshot_groovelock.png"));
+            check (pv.song.boxes[(size_t) fb].lockOn, "GROOVE LOCK on the breakdown shown in the editor");
+            bb::undoGrooveLock (pv.song, fb);
+            be->edited();
         }
         be->select (pv.song.boxes[(size_t) pv.song.boxAtBar (15)].uid);
         pump (150);
@@ -667,8 +716,9 @@ int main (int argc, char** argv)
                 if (nm == "Screech Riser") srNotes = countNoteOns (*mm->getTrack (t));
                 if (nm == "Rumble") rmNotes = countNoteOns (*mm->getTrack (t));
             }
-            check (tracks == 34 && nms.indexOf ("Bass Punchy") == nms.indexOf ("Bass Wide") + 1 && nms.indexOf ("Bass Wide") == nms.indexOf ("Bass Full") + 1 && nms.indexOf ("Kick Top") == nms.indexOf ("Kick Thin") + 1 && nms.indexOf ("Vocal Chop") == nms.indexOf ("Acid") + 1 && nms.indexOf ("Vocal") == nms.indexOf ("Vocal Chop") + 1 && nms.indexOf ("Screech Riser") == nms.indexOf ("Screech Stab") + 1 && nms.indexOf ("Rumble") == nms.indexOf ("Bass Punchy") + 1 && nms.indexOf ("Acid") == nms.indexOf ("Screech Riser") + 1,
-                   "34 tracks: Kick Top after Kick Thin, Bass Full / Wide / Punchy, Rumble after them, Screech Riser, Acid, Vocal Chop and Vocal after Screech Stab");
+            std::cout << "  tracks: " << tracks << " " << nms.joinIntoString (", ") << std::endl;
+            check (tracks == 35 && nms[tracks - 1] == "Noise" && nms.indexOf ("Bass Punchy") == nms.indexOf ("Bass Wide") + 1 && nms.indexOf ("Bass Wide") == nms.indexOf ("Bass Full") + 1 && nms.indexOf ("Kick Top") == nms.indexOf ("Kick Thin") + 1 && nms.indexOf ("Vocal Chop") == nms.indexOf ("Acid") + 1 && nms.indexOf ("Vocal") == nms.indexOf ("Vocal Chop") + 1 && nms.indexOf ("Screech Riser") == nms.indexOf ("Screech Stab") + 1 && nms.indexOf ("Rumble") == nms.indexOf ("Bass Punchy") + 1 && nms.indexOf ("Acid") == nms.indexOf ("Screech Riser") + 1,
+                   "35 tracks, Noise at the bottom: Kick Top after Kick Thin, Bass Full / Wide / Punchy, Rumble after them, Screech Riser, Acid, Vocal Chop and Vocal after Screech Stab");
             // the full song in one file: every box, the same 30 tracks, as long as the song
             auto fs = readMidi (pv.fullSongMidiForDrag());
             double lastOn = 0;
@@ -679,8 +729,8 @@ int main (int argc, char** argv)
                     const auto& m = fs->getTrack (t)->getEventPointer (i)->message;
                     if (m.isNoteOn()) { ++fsNotes; lastOn = juce::jmax (lastOn, m.getTimeStamp()); }
                 }
-            check (fs != nullptr && fs->getNumTracks() - 1 == 34 && lastOn > (pv.song.bars - 8) * 4 * 960.0 && fsNotes > 3000,
-                   "DRAG FULL SONG: 34 tracks, " + juce::String (fsNotes) + " notes, up to the mix check");
+            check (fs != nullptr && fs->getNumTracks() - 1 == 35 && lastOn > (pv.song.bars - 8) * 4 * 960.0 && fsNotes > 3000,
+                   "DRAG FULL SONG: 35 tracks, " + juce::String (fsNotes) + " notes, up to the mix check");
             pv.dragMode = 2;
             int hatD = -1;
             for (int i = 0; i < (int) pv.song.dropLanes.size(); ++i) if (pv.song.dropLanes[(size_t) i].role == bb::Role::ClosedHat) hatD = i;

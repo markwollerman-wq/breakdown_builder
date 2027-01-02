@@ -8,6 +8,7 @@ struct GenOptions
 {
     double revCrashBeats = 4.0;   // length of the reverse crash sample, so it ends exactly on the drop
     bool noRepair = false;        // the box as generated, without its REPAIR
+    bool noLock = false;          // ... without its GROOVE LOCK
 };
 
 // notes for one box, from its start (locks and mutes applied). Breakdowns use BreakLane lanes,
@@ -75,5 +76,11 @@ bool userPatternAllowed (const Song&, int boxIndex, int lane);
 // REPAIR: fills in hits a lane's pattern says are missing and takes out hits that don't fit (phrase-end fills stay),
 // or with straighten every bar plays the main pattern. Stored on the box (repAdd / repDel). Returns the changes
 int repairBox (Song&, int index, bool straighten = false);
-void undoRepair (Song&, int index);   // drop lanes in drop boxes; IN lanes in breakdowns (not the engine's own)
+void undoRepair (Song&, int index);
+// GROOVE LOCK: every 8-bar section one groove all lanes follow (on top of REPAIR, its own undo). Returns the changes
+int grooveLockBox (Song&, int index);
+void undoGrooveLock (Song&, int index);
+bool laneHeardUnsure (const Song&, int index, int lane);   // heard in this learned breakdown, but not confidently
+double waveValue (int shape, double phase, uint32_t seed);  // velocity Wavy: 0..1
+const std::vector<std::pair<std::string, std::vector<int>>>& accentPresets();   // drop lanes in drop boxes; IN lanes in breakdowns (not the engine's own)
 } // namespace bb

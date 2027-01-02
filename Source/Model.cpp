@@ -57,9 +57,9 @@ BoxType breakTypeForLength (int bars)
 
 static const char* kRoleNames[(int) Role::Count] = { "Kick", "Kick Thin", "Snare", "Clap", "Toms", "Closed Hat", "Open Hat", "Ride", "Ghost Snare", "Rim",
                                                      "Shaker", "Conga/Bongo", "Cowbell", "Tambourine", "Metal Hit", "Crash", "Impact", "Screech Stab",
-                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass Full", "Bass Wide", "Hardcore Stabs", "Screech Riser", "Rumble", "Acid", "Vocal", "Vocal Chop", "Kick Top", "Bass Punchy" };
+                                                     "Riser", "Reverse Crash", "Downlifter", "Kick Secondary", "Kick Third", "Rolling Kicks", "Bass Full", "Bass Wide", "Hardcore Stabs", "Screech Riser", "Rumble", "Acid", "Vocal", "Vocal Chop", "Kick Top", "Bass Punchy", "Noise" };
 static const char* kRoleIds[(int) Role::Count] = { "kick", "kickthin", "snare", "clap", "toms", "chat", "ohat", "ride", "ghost", "rim", "shaker", "conga",
-                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab", "scrriser", "rumble", "acid", "vocal", "vocalchop", "kicktop", "basspunchy" };
+                                                   "cowbell", "tamb", "metal", "crash", "impact", "stab", "riser", "revcrash", "down", "kick2", "kick3", "kickroll", "bass", "midbass", "hcstab", "scrriser", "rumble", "acid", "vocal", "vocalchop", "kicktop", "basspunchy", "noise" };
 const char* roleName (Role r) { return kRoleNames[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 const char* roleId (Role r) { return kRoleIds[std::clamp ((int) r, 0, (int) Role::Count - 1)]; }
 Role roleFromId (const std::string& s)
@@ -186,6 +186,18 @@ void ensureKickLanes (std::vector<DropLane>& v)
         l.uid = ++maxUid; l.name = roleName (Role::Vocal); l.role = Role::Vocal;
         v.push_back (l);
     }
+    // Noise: the very last lane (the lead-in swell and the tail)
+    {
+        bool hasNoise = false;
+        for (auto& x : v) hasNoise = hasNoise || x.role == Role::Noise;
+        if (! hasNoise)
+        {
+            DropLane l;
+            for (auto& x : v) maxUid = std::max (maxUid, x.uid);
+            l.uid = ++maxUid; l.name = roleName (Role::Noise); l.role = Role::Noise;
+            v.push_back (l);
+        }
+    }
     bool hasChop = false;
     int vocalAt = -1;
     for (int i = 0; i < (int) v.size(); ++i) { hasChop = hasChop || v[(size_t) i].role == Role::VocalChop; if (v[(size_t) i].role == Role::Vocal) vocalAt = i; }
@@ -208,6 +220,8 @@ void ensureKickLanes (std::vector<DropLane>& v)
         l.followsKey = true; l.keyOctave = 2;   // a Line plays around the root in octave 2; Loop and Phrase play your loop at its own pitch (C3)
         v.insert (riserAt >= 0 ? v.begin() + riserAt + 1 : v.end(), l);
     }
+    // the Noise lane stays the very last
+    std::stable_partition (v.begin(), v.end(), [] (const DropLane& x) { return x.role != Role::Noise; });
 }
 
 // ================================================================ settings

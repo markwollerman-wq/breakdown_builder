@@ -177,6 +177,14 @@ Card cardFor (Role r)
                      "3. Echo: 1/4 synced, Feedback 25 %, Dry/Wet 15 %.\n"
                      "4. Hybrid Reverb: Plate, Decay 1.8 s, Dry/Wet 15 %.",
                      "Group: Vocals. Light sidechain from the kick (Ratio 2:1). Send A (reverb) 15 %, Send B (delay) 15 %.", false };
+        case Role::Noise:
+            return { "Noise: the white-noise swell into the first downbeat (the lead-in) and the fade after the outro (the tail).",
+                     "Operator: noise oscillator (Osc A: Noise White), or a white-noise sample.",
+                     "1. Operator: Osc A Noise White, Amp attack = the swell's length, Release 500 ms.\n"
+                     "2. Auto Filter: High-pass 12 dB, Frequency 300 Hz rising to 2 kHz over the swell.\n"
+                     "3. EQ Eight: low-pass 24 dB/oct at 12 kHz (no fizz).\n"
+                     "4. Utility: Width 140 %, Gain -12 dB.",
+                     "Group: FX. Send A (reverb) 20 %. No sidechain.", false };
         case Role::Count: break;
     }
     return { "", "", "", "", false };

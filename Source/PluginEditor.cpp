@@ -605,6 +605,40 @@ LaneGrid::LaneGrid (BbEditor& e, BbProcessor& p) : ed (e), proc (p)
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&repairBtn), [safe] (int r) { if (safe != nullptr && r >= 1 && r <= 3) safe->repair (r == 3 ? 0 : r); });
     };
     addChildComponent (repairBtn);
+    lockBtn.setTooltip ("GROOVE LOCK: every 8-bar section becomes one groove all lanes follow - each lane plays the pattern most bars agree on, stray hits go, "
+                        "off-grid hits snap to the 16th, and the lanes lock together (no closed hat on the open hat, no percussion on the kick's click). "
+                        "Phrase-end fills stay. Works with or without REPAIR. Click again to undo");
+    lockBtn.onClick = [this]
+    {
+        if (boxIndex < 0 || boxIndex >= (int) proc.song.boxes.size()) return;
+        grooveLock (! proc.song.boxes[(size_t) boxIndex].lockOn);
+    };
+    lockBtn.onRightClick = lockBtn.onClick;
+    addChildComponent (lockBtn);
+}
+
+void LaneGrid::grooveLock (bool on)
+{
+    if (boxIndex < 0 || boxIndex >= (int) proc.song.boxes.size()) return;
+    if (! on)
+    {
+        bb::undoGrooveLock (proc.song, boxIndex);
+        ed.setStatus ("Groove Lock undone");
+    }
+    else
+    {
+        bb::grooveLockBox (proc.song, boxIndex);
+        const auto& b = proc.song.boxes[(size_t) boxIndex];
+        if (b.lockAdd.empty() && b.lockDel.empty())
+        {
+            bb::undoGrooveLock (proc.song, boxIndex);
+            ed.setStatus ("GROOVE LOCK: already locked - every lane holds one groove per section");
+        }
+        else
+            ed.setStatus ("GROOVE LOCK: " + juce::String ((int) b.lockAdd.size()) + " hits in place (outlined), " + juce::String ((int) b.lockDel.size())
+                          + " out (faint) - every 8-bar section plays one groove. Click again to undo");
+    }
+    ed.edited();
 }
 
 void LaneGrid::repair (int mode)
@@ -638,11 +672,15 @@ void LaneGrid::refreshNotes()
         const bool ok = boxIndex >= 0 && boxIndex < (int) proc.song.boxes.size() && ! rows.empty()
                         && proc.song.boxes[(size_t) boxIndex].type != bb::BoxType::MixCheck && proc.song.boxes[(size_t) boxIndex].type != bb::BoxType::Empty;
         repairBtn.setVisible (ok);
+        lockBtn.setVisible (ok);
         if (ok)
         {
             const int m = proc.song.boxes[(size_t) boxIndex].repMode;
             repairBtn.setButtonText (m != 0 ? "UNDO REPAIR" : "REPAIR");
             repairBtn.setToggleState (m != 0, juce::dontSendNotification);
+            const bool lk = proc.song.boxes[(size_t) boxIndex].lockOn;
+            lockBtn.setButtonText (lk ? "UNDO LOCK" : "GROOVE LOCK");
+            lockBtn.setToggleState (lk, juce::dontSendNotification);
         }
     }
     for (auto& r : rows)
@@ -689,6 +727,7 @@ int LaneGrid::rowAt (int y) const
 void LaneGrid::resized()
 {
     repairBtn.setBounds (getWidth() - 118, 1, 110, headerH - 2);
+    lockBtn.setBounds (getWidth() - 240, 1, 118, headerH - 2);
     for (int i = 0; i < (int) rows.size(); ++i)
     {
         auto r = rowBounds (i);
@@ -721,7 +760,7 @@ void LaneGrid::paint (juce::Graphics& g)
     const juce::String head = proc.dragMode == 2 ? juce::String ("LANES  -  FULL SONG: each lane drags across everything (drops and breakdowns), drop it at bar " + juce::String (proc.song.songStartBar)) : dropBox ? (proc.dragMode == 1 ? "DROP LANES  -  THIS SECTION: drag into Ableton at bar " + juce::String (proc.song.songStartBar + b.start) + ", onto the same tracks"
                                                           : "DROP LANES  -  each lane drags as ONE clip for the whole song (drops only), drop it at bar " + juce::String (proc.song.songStartBar))
                                       : "BREAKDOWN LANES  -  drag into Ableton at bar " + juce::String (proc.song.songStartBar + b.start) + ", onto the same tracks as the drops";
-    g.drawText (head, juce::Rectangle<int> (10, 2, getWidth() - 140, headerH - 2), juce::Justification::centredLeft);
+    g.drawText (head, juce::Rectangle<int> (10, 2, getWidth() - 262, headerH - 2), juce::Justification::centredLeft);
     const int nx = nameW + 8, nw = getWidth() - nx - 8;
     const double total = b.len * 4.0 + (bb::isBreak (b.type) ? 1.0 : 0.0);
     auto bx = [&] (double beat) { return (float) nx + (float) (beat / total) * (float) nw; };
@@ -754,6 +793,12 @@ void LaneGrid::paint (juce::Graphics& g)
             g.drawEllipse (ic, 1.0f);
             g.setFont (wfont (d * 0.75f, true));
             g.drawText ("i", ic, juce::Justification::centred);
+            if (bb::laneHeardUnsure (proc.song, boxIndex, row.lane))
+            {
+                // heard in the track, but not confidently: the lane stays out (tick IN for its standard groove)
+                g.setColour (red.withAlpha (0.45f));
+                g.fillEllipse ((float) (r.getX() + textW - 4), (float) r.getCentreY() - 2.5f, 5.0f, 5.0f);
+            }
             g.setColour (custom ? red.brighter (0.5f) : text);
             g.setFont (wfont (juce::jmin (13.0f, (float) r.getHeight() * 0.48f), true));
         }
@@ -775,7 +820,8 @@ void LaneGrid::paint (juce::Graphics& g)
             if (n.lane != row.lane) continue;
             const float x = bx (n.beat), w = juce::jmax (2.0f, bx (n.beat + n.len) - x - 1.0f);
             const juce::Rectangle<float> nr (x, (float) r.getY() + 3.0f, w, (float) r.getHeight() - 6.0f);
-            const bool added = b.repMode != 0 && std::any_of (b.repAdd.begin(), b.repAdd.end(), [&] (const bb::Note& a) { return a.lane == n.lane && std::abs (a.beat - n.beat) < 1e-3; });
+            const bool added = (b.repMode != 0 && std::any_of (b.repAdd.begin(), b.repAdd.end(), [&] (const bb::Note& a) { return a.lane == n.lane && std::abs (a.beat - n.beat) < 1e-3; }))
+                               || (b.lockOn && std::any_of (b.lockAdd.begin(), b.lockAdd.end(), [&] (const bb::Note& a) { return a.lane == n.lane && std::abs (a.beat - n.beat) < 1e-3; }));
             if (added)
             {
                 // filled in by REPAIR: hollow
@@ -786,8 +832,11 @@ void LaneGrid::paint (juce::Graphics& g)
             g.setColour ((muted ? grey : red).withAlpha (0.35f + 0.65f * (float) n.vel / 127.0f));
             g.fillRect (nr);
         }
-        if (b.repMode != 0)
-            for (auto& d : b.repDel)
+        std::vector<bb::Note> ghosts;
+        if (b.repMode != 0) ghosts.insert (ghosts.end(), b.repDel.begin(), b.repDel.end());
+        if (b.lockOn) ghosts.insert (ghosts.end(), b.lockDel.begin(), b.lockDel.end());
+        if (! ghosts.empty())
+            for (auto& d : ghosts)
             {
                 // taken out by REPAIR: a faint ghost where it was
                 if (d.lane != row.lane) continue;
@@ -1334,7 +1383,41 @@ BbEditor::BbEditor (BbProcessor& p)
     lanesBtn.onClick = [this] { showLaneManager (! laneMgr.isVisible()); };
     dragAll.setTooltip ("Every lane in one MIDI file, always the same tracks in the same order (blank where a box has nothing). On a breakdown: this breakdown, at its bar. On a drop: the whole song (drops only), at bar 1");
     dragBreaks.setTooltip ("Every breakdown in the song in one MIDI file, one track per lane, from bar 1");
-    dragFull.setTooltip ("Everything in one MIDI file: intro, drops, breakdowns, outro and the mix check, every lane on its own track, from bar 1");
+    dragFull.setTooltip ("Everything in one MIDI file: intro, drops, breakdowns, outro and the mix check, every lane on its own track, from bar 1. Right-click: lining up and the lead-in");
+    for (auto* d : { &dragAll, &dragBreaks, &dragFull })
+        d->onRightClick = [this, d]
+        {
+            juce::PopupMenu m;
+            auto& s = proc.song;
+            if (! s.scratch())
+            {
+                m.addSectionHeader ("Bar 1 is " + juce::String (s.fileLeadSec, 2) + " s into the file");
+                m.addItem (1, "Line up the MIDI with the audio file (carries that lead-in)", true, s.alignToFile);
+            }
+            else
+            {
+                m.addSectionHeader ("Whole-song MIDI: lead-in and tail (the Noise lane)");
+                m.addItem (10, "Lead-in: none", true, s.leadInBeats < 0.05);
+                m.addItem (11, "Lead-in: 1/2 bar", true, std::abs (s.leadInBeats - 2.0) < 0.05);
+                m.addItem (12, "Lead-in: 1 bar", true, std::abs (s.leadInBeats - 4.0) < 0.05);
+                m.addSeparator();
+                m.addItem (20, "Tail: none", true, s.tailBeats < 0.05);
+                m.addItem (21, "Tail: 1/2 bar", true, std::abs (s.tailBeats - 2.0) < 0.05);
+                m.addItem (22, "Tail: 1 bar", true, std::abs (s.tailBeats - 4.0) < 0.05);
+            }
+            juce::Component::SafePointer<BbEditor> safe (this);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (d), [safe] (int r)
+            {
+                if (safe == nullptr || r == 0) return;
+                auto& sg = safe->proc.song;
+                if (r == 1) sg.alignToFile = ! sg.alignToFile;
+                if (r >= 10 && r <= 12) sg.leadInBeats = (r - 10) * 2.0;
+                if (r >= 20 && r <= 22) sg.tailBeats = (r - 20) * 2.0;
+                safe->setStatus (sg.scratch() ? "Whole-song MIDI: lead-in " + juce::String (sg.leadInBeats / 4.0) + " bar, tail " + juce::String (sg.tailBeats / 4.0) + " bar (the Noise lane swells in and fades out)"
+                                              : (sg.alignToFile ? juce::String ("The MIDI lines up with the audio file") : juce::String ("The MIDI starts at bar 1 (no lead-in)")));
+                safe->edited();
+            });
+        };
     for (juce::Component* c : { (juce::Component*) &previewBtn, (juce::Component*) &loopBtn, (juce::Component*) &underBtn, (juce::Component*) &syncBtn,
                                 (juce::Component*) &lanesBtn, (juce::Component*) &dragAll, (juce::Component*) &dragBreaks, (juce::Component*) &dragFull })
         addAndMakeVisible (c);
@@ -1864,6 +1947,214 @@ void BbEditor::timerCallback()
 }
 
 // ================================================================ lane panel
+
+// ---------------------------------------------------------------- velocity shapes (opened from VEL in the lane panel)
+namespace
+{
+juce::File accentPresetFile()
+{
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("WOLLER").getChildFile ("Breakdown Builder").getChildFile ("Accent Presets.txt");
+}
+
+std::vector<std::pair<juce::String, std::vector<int>>> allAccentPresets()
+{
+    std::vector<std::pair<juce::String, std::vector<int>>> v;
+    for (auto& p : bb::accentPresets()) v.push_back ({ juce::String (p.first), p.second });
+    juce::StringArray lines;
+    accentPresetFile().readLines (lines);
+    for (auto& l : lines)
+    {
+        if (! l.contains ("=")) continue;
+        std::vector<int> st;
+        for (auto& t : juce::StringArray::fromTokens (l.fromFirstOccurrenceOf ("=", false, false), ",", "")) if (t.isNotEmpty()) st.push_back (juce::jlimit (0, 100, t.getIntValue()));
+        if (st.size() == 16 || st.size() == 32) v.push_back ({ l.upToFirstOccurrenceOf ("=", false, false).trim(), st });
+    }
+    return v;
+}
+
+// 16 or 32 bars you drag up and down (0-100 %)
+class StepEditor : public juce::Component
+{
+public:
+    std::vector<int> steps;
+    std::function<void()> onChange;
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.4f));
+        if (steps.empty()) return;
+        const float w = (float) getWidth() / (float) steps.size();
+        for (size_t i = 0; i < steps.size(); ++i)
+        {
+            const float h = (float) getHeight() * (float) steps[i] / 100.0f;
+            g.setColour (i % 4 == 0 ? red.brighter (0.3f) : red.withAlpha (0.75f));
+            g.fillRect (juce::Rectangle<float> ((float) i * w + 1.0f, (float) getHeight() - h, w - 2.0f, h));
+        }
+        g.setColour (line);
+        for (size_t i = 0; i <= steps.size(); i += 4) g.drawVerticalLine ((int) ((float) i * w), 0.0f, (float) getHeight());
+    }
+    void mouseDown (const juce::MouseEvent& e) override { set (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { set (e); }
+private:
+    void set (const juce::MouseEvent& e)
+    {
+        if (steps.empty()) return;
+        const int i = juce::jlimit (0, (int) steps.size() - 1, (int) ((float) e.x / (float) getWidth() * (float) steps.size()));
+        steps[(size_t) i] = juce::jlimit (0, 100, (int) std::lround ((1.0 - (double) e.y / getHeight()) * 100.0));
+        repaint();
+        if (onChange) onChange();
+    }
+};
+
+class VelocityEditor : public juce::Component
+{
+public:
+    VelocityEditor (BbEditor& e, BbProcessor& p, int boxIndex, int lane) : ed (e), proc (p), idx (boxIndex), ln (lane)
+    {
+        auto label = [this] (juce::Label& l, const char* t) { l.setText (t, juce::dontSendNotification); l.setFont (wfont (11.0f, true)); l.setColour (juce::Label::textColourId, grey); addAndMakeVisible (l); };
+        label (shapeL, "Velocity"); label (rateL, "Rate"); label (waveL, "Shape"); label (depthL, "Depth"); label (phaseL, "Phase"); label (humL, "Humanise on top");
+        label (softL, "Soft level"); label (everyL, "Alternate every"); label (startL, "Starts on"); label (presetL, "Preset"); label (lenL, "Length");
+        for (auto* t : { "Humanised", "Flat", "Wavy", "Ramp Up", "Ramp Down", "Accent Pattern", "Alternate" }) shape.addItem (t, shape.getNumItems() + 1);
+        for (auto* t : { "1 beat", "1/2 bar", "1 bar", "2 bars", "4 bars", "8 bars" }) rate.addItem (t, rate.getNumItems() + 1);
+        for (auto* t : { "Sine", "Triangle", "Saw", "Random smooth" }) wave.addItem (t, wave.getNumItems() + 1);
+        for (auto* t : { "Every hit", "16th", "8th", "Beat", "Bar" }) every.addItem (t, every.getNumItems() + 1);
+        start.addItem ("Loud", 1); start.addItem ("Soft", 2);
+        len.addItem ("1 bar (16 steps)", 1); len.addItem ("2 bars (32 steps)", 2);
+        for (auto* c : { &shape, &rate, &wave, &every, &start, &len, &preset }) { addAndMakeVisible (*c); c->onChange = [this] { if (! updating) apply(); }; }
+        for (auto* s : { &depth, &phase, &hum, &soft })
+        {
+            s->setSliderStyle (juce::Slider::LinearHorizontal);
+            s->setTextBoxStyle (juce::Slider::TextBoxRight, false, 48, 18);
+            s->setRange (0.0, 100.0, 1.0);
+            s->setTextValueSuffix (" %");
+            s->onValueChange = [this] { if (! updating) apply(); };
+            addAndMakeVisible (*s);
+        }
+        steps.onChange = [this] { if (! updating) apply(); };
+        addAndMakeVisible (steps);
+        presetName.setTextToShowWhenEmpty ("name", grey);
+        addAndMakeVisible (presetName);
+        save.onClick = [this]
+        {
+            const auto nm = presetName.getText().trim().replaceCharacter ('=', '-');
+            if (nm.isEmpty() || steps.steps.empty()) return;
+            auto f = accentPresetFile();
+            f.getParentDirectory().createDirectory();
+            juce::StringArray st;
+            for (int v : steps.steps) st.add (juce::String (v));
+            f.appendText (nm + "=" + st.joinIntoString (",") + "\n");
+            loadPresets();
+            ed.setStatus ("Accent preset \"" + nm + "\" saved (Music/WOLLER/Breakdown Builder/Accent Presets.txt) - it's in the Preset list in every project");
+        };
+        addAndMakeVisible (save);
+        loadPresets();
+        refresh();
+        setSize (440, 250);
+    }
+    void resized() override
+    {
+        int y = 8;
+        auto row = [&] (juce::Label& l, juce::Component& c, int h = 22) { l.setBounds (10, y, 120, h); c.setBounds (132, y, getWidth() - 142, h); y += h + 6; };
+        row (shapeL, shape);
+        const int s = shape.getSelectedId() - 1;
+        for (auto* c : std::initializer_list<juce::Component*> { &rateL, &rate, &waveL, &wave, &depthL, &depth, &phaseL, &phase, &humL, &hum, &softL, &soft, &everyL, &every,
+                                                                  &startL, &start, &presetL, &preset, &lenL, &len, &steps, &presetName, &save }) c->setVisible (false);
+        auto show = [] (std::initializer_list<juce::Component*> cs) { for (auto* c : cs) c->setVisible (true); };
+        if (s == 2) { show ({ &rateL, &rate, &waveL, &wave, &depthL, &depth, &phaseL, &phase }); row (rateL, rate); row (waveL, wave); row (depthL, depth); row (phaseL, phase); }
+        if (s == 3 || s == 4) { show ({ &depthL, &depth }); row (depthL, depth); }
+        if (s == 5)
+        {
+            show ({ &presetL, &preset, &lenL, &len, &steps, &presetName, &save });
+            row (presetL, preset); row (lenL, len);
+            steps.setBounds (10, y, getWidth() - 20, 60); y += 66;
+            presetName.setBounds (10, y, getWidth() - 130, 22); save.setBounds (getWidth() - 114, y, 104, 22); y += 28;
+        }
+        if (s == 6) { show ({ &softL, &soft, &everyL, &every, &startL, &start }); row (softL, soft); row (everyL, every); row (startL, start); }
+        if (s >= 2) { show ({ &humL, &hum }); row (humL, hum); }
+    }
+private:
+    void loadPresets()
+    {
+        presets = allAccentPresets();
+        const bool was = updating;
+        updating = true;
+        preset.clear (juce::dontSendNotification);
+        preset.addItem ("(choose to load)", 1);
+        for (size_t i = 0; i < presets.size(); ++i) preset.addItem (presets[i].first, (int) i + 2);
+        preset.setSelectedId (1, juce::dontSendNotification);
+        updating = was;
+    }
+    const bb::LaneSet& current() const
+    {
+        static const bb::LaneSet def;
+        const auto* l = bb::laneSetFor (proc.song, idx, ln);
+        return l != nullptr ? *l : def;
+    }
+    void refresh()
+    {
+        updating = true;
+        const auto& l = current();
+        shape.setSelectedId (l.velShape + 1, juce::dontSendNotification);
+        rate.setSelectedId (l.velRate + 1, juce::dontSendNotification);
+        wave.setSelectedId (l.velWave + 1, juce::dontSendNotification);
+        depth.setValue (l.velDepth, juce::dontSendNotification);
+        phase.setValue (l.velPhase, juce::dontSendNotification);
+        hum.setValue (l.velHum, juce::dontSendNotification);
+        soft.setValue (l.altSoft, juce::dontSendNotification);
+        every.setSelectedId (l.altEvery + 1, juce::dontSendNotification);
+        start.setSelectedId (l.altSoftFirst ? 2 : 1, juce::dontSendNotification);
+        steps.steps = l.accent.empty() ? bb::accentPresets().front().second : l.accent;
+        len.setSelectedId (steps.steps.size() == 32 ? 2 : 1, juce::dontSendNotification);
+        steps.repaint();
+        updating = false;
+        resized();
+    }
+    void apply()
+    {
+        if (idx < 0 || idx >= (int) proc.song.boxes.size()) return;
+        auto& l = bb::editLaneSet (proc.song, idx, ln);
+        const int before = l.velShape;
+        l.velShape = juce::jmax (0, shape.getSelectedId() - 1);
+        l.velRate = juce::jmax (0, rate.getSelectedId() - 1);
+        l.velWave = juce::jmax (0, wave.getSelectedId() - 1);
+        l.velDepth = (int) depth.getValue();
+        l.velPhase = (int) phase.getValue();
+        l.velHum = (int) hum.getValue();
+        l.altSoft = (int) soft.getValue();
+        l.altEvery = juce::jmax (0, every.getSelectedId() - 1);
+        l.altSoftFirst = start.getSelectedId() == 2;
+        if (preset.getSelectedId() >= 2)
+        {
+            steps.steps = presets[(size_t) (preset.getSelectedId() - 2)].second;
+            len.setSelectedId (steps.steps.size() == 32 ? 2 : 1, juce::dontSendNotification);
+            preset.setSelectedId (1, juce::dontSendNotification);
+        }
+        const int want = len.getSelectedId() == 2 ? 32 : 16;
+        if ((int) steps.steps.size() != want)
+        {
+            auto s2 = steps.steps;
+            steps.steps.resize ((size_t) want);
+            for (int i = 0; i < want; ++i) steps.steps[(size_t) i] = s2[(size_t) (i % (int) s2.size())];
+        }
+        l.accent = l.velShape == 5 ? steps.steps : std::vector<int>();
+        steps.repaint();
+        bb::tidyLaneSets (proc.song.boxes[(size_t) idx]);
+        ed.edited();
+        if (before != l.velShape) resized();
+    }
+    BbEditor& ed;
+    BbProcessor& proc;
+    int idx, ln;
+    bool updating = false;
+    std::vector<std::pair<juce::String, std::vector<int>>> presets;
+    juce::Label shapeL, rateL, waveL, depthL, phaseL, humL, softL, everyL, startL, presetL, lenL;
+    juce::ComboBox shape, rate, wave, every, start, len, preset;
+    juce::Slider depth, phase, hum, soft;
+    StepEditor steps;
+    juce::TextEditor presetName;
+    juce::TextButton save { "SAVE PRESET" };
+};
+}
+
 LanePanel::LanePanel (BbEditor& e, BbProcessor& p) : ed (e), proc (p)
 {
     title.setFont (wfont (12.5f, true));
@@ -1900,7 +2191,14 @@ LanePanel::LanePanel (BbEditor& e, BbProcessor& p) : ed (e), proc (p)
         ed.setStatus ("These lane settings now apply in " + juce::String (n + 1) + (drop ? " drop boxes (each keeps its own pattern)" : " breakdowns (each keeps its own pattern)"));
         ed.edited();
     };
-    for (auto* b : { &back, &dice, &fwd, &reset, &apply }) addAndMakeVisible (*b);
+    vel.setTooltip ("This lane's velocity shape: Humanised (as generated), Flat, Wavy, Ramp Up/Down, Accent Pattern (with presets you can save) or Alternate (loud/soft on every hit)");
+    vel.onClick = [this]
+    {
+        const int idx = proc.selectedIndex();
+        if (idx < 0 || ed.selLane < 0) return;
+        juce::CallOutBox::launchAsynchronously (std::make_unique<VelocityEditor> (ed, proc, idx, ed.selLane), vel.getScreenBounds(), nullptr);
+    };
+    for (auto* b : { &back, &dice, &fwd, &reset, &apply, &vel }) addAndMakeVisible (*b);
     diceLbl.setFont (wfont (10.0f));
     diceLbl.setColour (juce::Label::textColourId, grey);
     diceLbl.setJustificationType (juce::Justification::centred);
@@ -2040,6 +2338,12 @@ void LanePanel::refresh()
     en (diceLbl, active);
     en (reset, active && ls != nullptr);
     en (apply, active);
+    en (vel, active);
+    {
+        static const char* shortNames[7] = { "VEL", "FLAT", "WAVY", "RAMP+", "RAMP-", "ACCENT", "ALT" };
+        vel.setButtonText (shortNames[juce::jlimit (0, 6, l.velShape)]);
+        vel.setToggleState (l.velShape != 0, juce::dontSendNotification);
+    }
     updating = false;
     repaint();
 }
@@ -2057,12 +2361,13 @@ void LanePanel::resized()
 {
     const int x0 = 8;
     int x = x0;
-    title.setBounds (x, 4, 132, 22); x += 134;
+    title.setBounds (x, 4, 112, 22); x += 114;
     back.setBounds (x, 4, 24, 22); x += 26;
     dice.setBounds (x, 4, 50, 22); x += 52;
     fwd.setBounds (x, 4, 24, 22); x += 25;
     diceLbl.setBounds (x, 4, 30, 22); x += 32;
     reset.setBounds (x, 4, 54, 22); x += 58;
+    vel.setBounds (x, 4, 54, 22); x += 58;
     apply.setBounds (x, 4, getWidth() - x - 8, 22);
     int kx = x0;
     for (int k = 0; k < kNum; ++k)

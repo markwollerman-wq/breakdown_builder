@@ -340,6 +340,16 @@ void BbProcessor::finishAnalysis()
     status = "Learned " + trackName + ": " + juce::String (song.bpm, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM, " + juce::String (a.bars)
              + " bars, " + juce::String ((int) song.boxes.size() - 1) + " boxes (" + juce::String (breaks) + " breakdowns) + an 8-bar mix check at the end. "
              + (song.keyDetected ? "Key: " + juce::String (bb::keyName (song.key, song.scale)) + " (detected - change it top right if it's wrong)" : juce::String ("Key not found - set it top right"));
+    // where bar 1 sits in the file, and a warning when the first sound isn't on the beat (Ableton's auto-warp puts 1.1.1 on it)
+    status << ". Bar 1 is " << juce::String (song.fileLeadSec, 2) << " s into the file (the MIDI you drag carries that, so it lines up with the audio clip at the same position)";
+    if (song.firstSoundSec >= 0 && song.firstKickSec >= 0 && song.bpm > 0)
+    {
+        const double beats = (song.firstSoundSec - song.fileLeadSec) * song.bpm / 60.0;
+        const double off = std::abs (beats - std::round (beats));
+        if (off > 0.15)
+            status << ". Heads up: the first sound (" << juce::String (song.firstSoundSec, 2) << " s) is off the beat - if Ableton's auto-warp put 1.1.1 there, "
+                   << "right-click the first kick (" << juce::String (song.firstKickSec, 2) << " s) in the clip and choose Set 1.1.1 Here";
+    }
     rebuildSounds();
     songChanged();
 }
@@ -608,9 +618,50 @@ juce::File BbProcessor::midiDir() const
     return woller().getChildFile ("MIDI").getChildFile (safeName (trackName.isNotEmpty() ? trackName : juce::String ("Scratch")));
 }
 
-juce::File BbProcessor::writeMidi (const juce::String& name, const std::vector<std::pair<juce::String, std::vector<bb::Note>>>& tracks, double lengthBeats, bool multi)
+juce::String BbProcessor::leadText() const
+{
+    const double lead = midiLeadBeats (true);
+    if (lead < 0.01) return {};
+    if (song.scratch())
+        return " (it starts with a " + juce::String (lead / 4.0, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + "-bar lead-in, the Noise swell: drop it that much before bar "
+               + juce::String (song.songStartBar) + " so the first downbeat lands on it)";
+    return " (it starts where the audio file starts, " + juce::String (song.fileLeadSec, 2) + " s before bar 1: drop it at the same position as the audio clip)";
+}
+
+double BbProcessor::midiLeadBeats (bool wholeSong) const
+{
+    // learned: bar 1 sits a little into the file, so the MIDI carries that lead-in and lines up with the audio clip
+    // dropped at the same position; from scratch: the whole song starts with its lead-in (the Noise swell)
+    // (only the files that start at bar 1: a single box's clip starts at its own bar)
+    if (! wholeSong) return 0.0;
+    if (! song.scratch()) return song.alignToFile ? juce::jlimit (0.0, 8.0, song.leadInBeats) : 0.0;
+    return juce::jlimit (0.0, 8.0, song.leadInBeats);
+}
+
+void BbProcessor::addLeadAndTail (std::vector<std::pair<juce::String, std::vector<bb::Note>>>& tracks) const
+{
+    // from scratch: the Noise lane swells in over the lead-in and fades out over the tail
+    if (! song.scratch()) return;
+    for (auto& dl : song.dropLanes)
+    {
+        if (dl.role != bb::Role::Noise || ! dl.enabled) continue;
+        for (auto& t : tracks)
+            if (t.first == juce::String (dl.name))
+            {
+                if (song.leadInBeats > 0.05) { bb::Note n; n.beat = -song.leadInBeats; n.len = song.leadInBeats - 0.02; n.vel = 100; n.note = dl.note; t.second.push_back (n); }
+                if (song.tailBeats > 0.05) { bb::Note n; n.beat = song.bars * 4.0; n.len = song.tailBeats - 0.02; n.vel = 90; n.note = dl.note; t.second.push_back (n); }
+            }
+    }
+}
+
+juce::File BbProcessor::writeMidi (const juce::String& name, const std::vector<std::pair<juce::String, std::vector<bb::Note>>>& tracksIn, double lengthBeats, bool multi, bool wholeSong)
 {
     const int tpq = 960;
+    const double lead = midiLeadBeats (wholeSong);
+    auto tracks = tracksIn;
+    if (lead > 0)
+        for (auto& t : tracks) for (auto& n : t.second) n.beat += lead;
+    lengthBeats += lead + (wholeSong && song.scratch() ? song.tailBeats : 0.0);
     const double bpm = song.bpm > 0 ? song.bpm : hostBpm.load();
     juce::MidiFile mf;
     mf.setTicksPerQuarterNote (tpq);
@@ -739,9 +790,12 @@ juce::File BbProcessor::laneMidiForDrag (int lane)
     }
     else return {};
     if (notes.empty()) { status = laneName + " has no notes here"; sendChangeMessage(); return {}; }
-    auto f = writeMidi (name, { { laneName, notes } }, length, false);
+    const bool whole = bb::isDropType (b.type) && dragMode != 1;
+    std::vector<std::pair<juce::String, std::vector<bb::Note>>> one { { laneName, notes } };
+    if (whole) addLeadAndTail (one);
+    auto f = writeMidi (name, one, length, false, whole);
     if (f.existsAsFile())
-        status = bb::isDropType (b.type) && dragMode != 1 ? "Drop " + laneName + " at bar " + juce::String (song.songStartBar) + " - it covers the whole song"
+        status = whole ? "Drop " + laneName + " at bar " + juce::String (song.songStartBar) + " - it covers the whole song" + leadText()
                                          : "Drop " + laneName + " at bar " + juce::String (song.songStartBar + b.start) + ", on your " + laneName + " track";
     sendChangeMessage();
     return f;
@@ -766,8 +820,9 @@ juce::File BbProcessor::allLanesMidiForDrag()
     if (bb::isDropType (b.type))
     {
         tracks = unifiedTracks (bb::wholeSongDrops (song, opt), {});
-        auto f = writeMidi ("WholeSong AllLanes", tracks, song.bars * 4.0, true);
-        status = "All lanes, whole song (" + juce::String ((int) tracks.size()) + " tracks, same order as every breakdown): drop at bar " + juce::String (song.songStartBar);
+        addLeadAndTail (tracks);
+        auto f = writeMidi ("WholeSong AllLanes", tracks, song.bars * 4.0, true, true);
+        status = "All lanes, whole song (" + juce::String ((int) tracks.size()) + " tracks, same order as every breakdown): drop at bar " + juce::String (song.songStartBar) + leadText();
         sendChangeMessage();
         return f;
     }
@@ -783,10 +838,11 @@ juce::File BbProcessor::allLanesMidiForDrag()
 juce::File BbProcessor::fullSongMidiForDrag()
 {
     const auto opt = genOptions();
-    const auto tracks = unifiedTracks (bb::wholeSongDrops (song, opt), bb::wholeSongBreaks (song, opt));
-    auto f = writeMidi ("FullSong AllLanes", tracks, song.bars * 4.0, true);
+    auto tracks = unifiedTracks (bb::wholeSongDrops (song, opt), bb::wholeSongBreaks (song, opt));
+    addLeadAndTail (tracks);
+    auto f = writeMidi ("FullSong AllLanes", tracks, song.bars * 4.0, true, true);
     status = "The full song: every box on " + juce::String ((int) tracks.size()) + " tracks (same order as everything else) - drop at bar "
-             + juce::String (song.songStartBar) + " onto the first of your tracks";
+             + juce::String (song.songStartBar) + " onto the first of your tracks" + leadText();
     sendChangeMessage();
     return f;
 }
@@ -807,12 +863,13 @@ juce::File BbProcessor::fullSongLaneMidiForDrag (int lane)
         for (auto& dl : song.dropLanes) if (dl.enabled && dl.role == (lane == bb::BK_Kick ? bb::Role::Kick : role)) { want = dl.name; break; }
     }
     const auto opt = genOptions();
-    const auto tracks = unifiedTracks (bb::wholeSongDrops (song, opt), bb::wholeSongBreaks (song, opt));
+    auto tracks = unifiedTracks (bb::wholeSongDrops (song, opt), bb::wholeSongBreaks (song, opt));
+    addLeadAndTail (tracks);
     for (auto& t : tracks)
         if (t.first == want)
         {
-            auto f = writeMidi ("FullSong " + want, { t }, song.bars * 4.0, false);
-            status = "Drop " + want + " at bar " + juce::String (song.songStartBar) + " - it covers the full song (drops and breakdowns)";
+            auto f = writeMidi ("FullSong " + want, { t }, song.bars * 4.0, false, true);
+            status = "Drop " + want + " at bar " + juce::String (song.songStartBar) + " - it covers the full song (drops and breakdowns)" + leadText();
             sendChangeMessage();
             return f;
         }
@@ -824,9 +881,9 @@ juce::File BbProcessor::allBreaksMidiForDrag()
     const auto all = bb::wholeSongBreaks (song, genOptions());
     if (all.empty()) return {};
     const auto tracks = unifiedTracks ({}, all);
-    auto f = writeMidi ("AllBreakdowns", tracks, song.bars * 4.0 + 1.0, true);
+    auto f = writeMidi ("AllBreakdowns", tracks, song.bars * 4.0 + 1.0, true, true);
     status = "Every breakdown (" + juce::String ((int) tracks.size()) + " tracks, same order as the drops): drop at bar " + juce::String (song.songStartBar)
-             + " on a separate set of tracks (it covers the whole song)";
+             + " on a separate set of tracks (it covers the whole song)" + leadText();
     sendChangeMessage();
     return f;
 }
@@ -914,6 +971,15 @@ std::vector<std::pair<juce::String, std::vector<bb::Note>>> BbProcessor::unified
             if (kv.second == t) { n.note = juce::jlimit (0, 127, song.dropLanes[(size_t) kv.first].note + (n.note - bb::kBaseNote)); break; }
         tracks[(size_t) t].second.push_back (n);
     }
+    // the Noise lane is always the bottom track (below the breakdown-only risers too)
+    for (auto& kv : dropToTrack)
+        if (song.dropLanes[(size_t) kv.first].role == bb::Role::Noise)
+        {
+            auto nt = tracks[(size_t) kv.second];
+            tracks.erase (tracks.begin() + kv.second);
+            tracks.push_back (nt);
+            break;
+        }
     return tracks;
 }
 
@@ -980,6 +1046,15 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     st.setProperty ("kickBeats", juce::String (song.kickBeats), nullptr);
     st.setProperty ("topBeats", juce::String (song.topBeats), nullptr);
     st.setProperty ("bassBars", juce::String (song.bassBars), nullptr);
+    st.setProperty ("unsureBars", juce::String (song.unsureBars), nullptr);
+    st.setProperty ("leadIn", song.leadInBeats, nullptr);
+    st.setProperty ("tail", song.tailBeats, nullptr);
+    st.setProperty ("fileLead", song.fileLeadSec, nullptr);
+    st.setProperty ("firstSound", song.firstSoundSec, nullptr);
+    st.setProperty ("firstKick", song.firstKickSec, nullptr);
+    st.setProperty ("noiseFrom", song.noiseFromBeat, nullptr);
+    st.setProperty ("noiseTo", song.noiseToBeat, nullptr);
+    st.setProperty ("alignToFile", song.alignToFile, nullptr);
     st.setProperty ("kickTopLayer", song.kickTopLayer, nullptr);
     {
         juce::String fo;
@@ -1054,6 +1129,14 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
             rp.setProperty ("del", enc (b.repDel), nullptr);
             x.appendChild (rp, nullptr);
         }
+        if (b.lockOn)
+        {
+            auto enc = [] (const std::vector<bb::Note>& v) { juce::String s; for (auto& n : v) s << n.lane << ":" << juce::String (n.beat, 4) << ":" << juce::String (n.len, 4) << ":" << n.note << ":" << n.vel << ";"; return s; };
+            juce::ValueTree gl ("GrooveLock");
+            gl.setProperty ("add", enc (b.lockAdd), nullptr);
+            gl.setProperty ("del", enc (b.lockDel), nullptr);
+            x.appendChild (gl, nullptr);
+        }
         for (auto& kv : b.userPat)
         {
             juce::ValueTree up ("UserPat");
@@ -1073,6 +1156,21 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
             ls.setProperty ("p", l.pitch, nullptr);
             ls.setProperty ("in", l.entry, nullptr);
             ls.setProperty ("rate", l.rate, nullptr);
+            if (! l.velDefault())
+            {
+                ls.setProperty ("vs", l.velShape, nullptr);
+                ls.setProperty ("vr", l.velRate, nullptr);
+                ls.setProperty ("vd", l.velDepth, nullptr);
+                ls.setProperty ("vw", l.velWave, nullptr);
+                ls.setProperty ("vp", l.velPhase, nullptr);
+                ls.setProperty ("vh", l.velHum, nullptr);
+                juce::StringArray ac;
+                for (int a : l.accent) ac.add (juce::String (a));
+                ls.setProperty ("va", ac.joinIntoString (","), nullptr);
+                ls.setProperty ("as", l.altSoft, nullptr);
+                ls.setProperty ("ae", l.altEvery, nullptr);
+                ls.setProperty ("af", l.altSoftFirst, nullptr);
+            }
             ls.setProperty ("seed", juce::String ((juce::int64) l.seed), nullptr);
             juce::StringArray histTxt;
             for (auto hv : l.hist) histTxt.add (juce::String ((juce::int64) hv));
@@ -1161,6 +1259,15 @@ void BbProcessor::setStateInformation (const void* data, int size)
     s.kickBeats = st.getProperty ("kickBeats").toString().toStdString();
     s.topBeats = st.getProperty ("topBeats").toString().toStdString();
     s.bassBars = st.getProperty ("bassBars").toString().toStdString();
+    s.unsureBars = st.getProperty ("unsureBars").toString().toStdString();
+    s.leadInBeats = st.getProperty ("leadIn", s.mode == bb::Mode::Scratch ? 2.0 : 0.0);
+    s.tailBeats = st.getProperty ("tail", s.mode == bb::Mode::Scratch ? 2.0 : 0.0);
+    s.fileLeadSec = st.getProperty ("fileLead", 0.0);
+    s.firstSoundSec = st.getProperty ("firstSound", -1.0);
+    s.firstKickSec = st.getProperty ("firstKick", -1.0);
+    s.noiseFromBeat = st.getProperty ("noiseFrom", -1.0);
+    s.noiseToBeat = st.getProperty ("noiseTo", -1.0);
+    s.alignToFile = (bool) st.getProperty ("alignToFile", true);
     s.kickTopLayer = (bool) st.getProperty ("kickTopLayer", false);
     for (auto& tok : juce::StringArray::fromTokens (st.getProperty ("filterOpens").toString(), ";", ""))
         if (tok.contains ("-")) s.filterOpens.push_back ({ tok.upToFirstOccurrenceOf ("-", false, false).getIntValue(), tok.fromFirstOccurrenceOf ("-", false, false).getIntValue() });
@@ -1235,6 +1342,25 @@ void BbProcessor::setStateInformation (const void* data, int size)
                 b.repAdd = dec (lk.getProperty ("add").toString());
                 b.repDel = dec (lk.getProperty ("del").toString());
             }
+            else if (lk.hasType ("GrooveLock"))
+            {
+                auto dec = [] (const juce::String& str)
+                {
+                    std::vector<bb::Note> v;
+                    for (auto& tok : juce::StringArray::fromTokens (str, ";", ""))
+                    {
+                        auto p = juce::StringArray::fromTokens (tok, ":", "");
+                        if (p.size() < 5) continue;
+                        bb::Note n;
+                        n.lane = p[0].getIntValue(); n.beat = p[1].getDoubleValue(); n.len = p[2].getDoubleValue(); n.note = p[3].getIntValue(); n.vel = p[4].getIntValue();
+                        v.push_back (n);
+                    }
+                    return v;
+                };
+                b.lockOn = true;
+                b.lockAdd = dec (lk.getProperty ("add").toString());
+                b.lockDel = dec (lk.getProperty ("del").toString());
+            }
             else if (lk.hasType ("UserPat"))
                 b.userPat[(int) lk.getProperty ("key")] = (int) lk.getProperty ("pat");
             else if (lk.hasType ("LaneSet"))
@@ -1247,6 +1373,16 @@ void BbProcessor::setStateInformation (const void* data, int size)
                 l.pitch = lk.getProperty ("p", 0);
                 l.entry = lk.getProperty ("in", 0);
                 l.rate = juce::jlimit (0, 5, (int) lk.getProperty ("rate", 0));
+                l.velShape = juce::jlimit (0, 6, (int) lk.getProperty ("vs", 0));
+                l.velRate = juce::jlimit (0, 5, (int) lk.getProperty ("vr", 2));
+                l.velDepth = juce::jlimit (0, 100, (int) lk.getProperty ("vd", 30));
+                l.velWave = juce::jlimit (0, 3, (int) lk.getProperty ("vw", 0));
+                l.velPhase = juce::jlimit (0, 100, (int) lk.getProperty ("vp", 0));
+                l.velHum = juce::jlimit (0, 100, (int) lk.getProperty ("vh", 10));
+                for (auto& t : juce::StringArray::fromTokens (lk.getProperty ("va").toString(), ",", "")) if (t.isNotEmpty()) l.accent.push_back (juce::jlimit (0, 100, t.getIntValue()));
+                l.altSoft = juce::jlimit (0, 100, (int) lk.getProperty ("as", 75));
+                l.altEvery = juce::jlimit (0, 4, (int) lk.getProperty ("ae", 0));
+                l.altSoftFirst = (bool) lk.getProperty ("af", false);
                 l.seed = (uint32_t) lk.getProperty ("seed").toString().getLargeIntValue();
                 for (auto& t : juce::StringArray::fromTokens (lk.getProperty ("hist").toString(), ",", "")) if (t.isNotEmpty()) l.hist.push_back ((uint32_t) t.getLargeIntValue());
                 l.histPos = juce::jlimit (0, juce::jmax (0, (int) l.hist.size() - 1), (int) lk.getProperty ("hp", 0));
