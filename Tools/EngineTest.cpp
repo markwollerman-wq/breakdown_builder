@@ -1352,25 +1352,27 @@ int main (int argc, char** argv)
         double nFrom = 99, nTo = -1;
         for (auto& n : iv) if (n.lane == kNumBreakLanes + nz) { nFrom = std::min (nFrom, n.beat); nTo = std::max (nTo, n.beat + n.len); }
         CHECK (nFrom < 0.1 && std::abs (nTo - 2.0) < 0.1, "the noise swell is on the Noise lane, into the first kick (beats %.2f-%.2f)", nFrom, nTo);
-        // the producer's corrected intro (Tools/answers, on his grid half a beat off): on the track's grid the kick on the
-        // beat, the open hat on the &, the closed hat on the a; with GROOVE LOCK no closed hat on the open hat's step
-        grooveLockBox (song, ib);
-        const auto lv = generateBox (song, ib);
-        int kOn = 0, kOff = 0, ohAnd = 0, ohOther = 0, chA = 0, chAnd = 0;
-        for (auto& n : lv)
+        // the producer's answer key (his FIX clip, bar 6): Kick Thin on 1, Open Hat on the e, Closed Hat on the & and the a.
+        // The open hat is choked by the closed hat a 16th later and is 11 dB quieter, so only its body gives it away.
+        auto grooveCheck = [&] (const std::vector<Note>& lv, const char* when)
         {
-            const double at = n.beat + song.boxes[(size_t) ib].start * 4.0;
-            if (at < 4.0 || at >= 24.0) continue;   // bars 2-6 (the open hat drops out in bars 7-8, where the closed hat takes the &)
-            const double f = at - std::floor (at + 1e-6);
-            if (n.lane == BK_KickThin || n.lane == BK_Kick || n.lane == BK_KickTop) (f < 0.05 ? kOn : kOff)++;
-            if (n.lane == BK_OHat) (std::abs (f - 0.5) < 0.05 ? ohAnd : ohOther)++;
-            if (n.lane == BK_CHat) { chA += std::abs (f - 0.75) < 0.05; chAnd += std::abs (f - 0.5) < 0.05; }
-        }
-        CHECK (kOn >= 20 && kOff == 0, "Time for Acid intro: the kick on the beat (%d, %d off it)", kOn, kOff);
-        CHECK (ohAnd >= 20 && ohOther == 0, "the open hat on the & (%d, %d elsewhere)", ohAnd, ohOther);
-        int chOnOpen = 0;
-        for (auto& n : lv) if (n.lane == BK_CHat) for (auto& m : lv) chOnOpen += m.lane == BK_OHat && std::abs (m.beat - n.beat) < 0.02;
-        CHECK (chA >= 20 && chAnd == 0 && chOnOpen == 0, "the closed hat on the a, never on the open hat's & (%d on the a, %d on the &)", chA, chAnd);
+            int kOn = 0, kOff = 0, ohE = 0, ohOther = 0, chAnd = 0, chA = 0, chElse = 0;
+            for (auto& n : lv)
+            {
+                const double at = n.beat + song.boxes[(size_t) ib].start * 4.0;
+                if (at < 4.0 || at >= 32.0) continue;   // bars 2-8
+                const double f = at - std::floor (at + 1e-6);
+                if (n.lane == BK_KickThin || n.lane == BK_Kick || n.lane == BK_KickTop) (f < 0.05 ? kOn : kOff)++;
+                if (n.lane == BK_OHat) (std::abs (f - 0.25) < 0.05 ? ohE : ohOther)++;
+                if (n.lane == BK_CHat) { if (std::abs (f - 0.5) < 0.05) ++chAnd; else if (std::abs (f - 0.75) < 0.05) ++chA; else ++chElse; }
+            }
+            CHECK (kOn >= 28 && kOff == 0, "Time for Acid intro %s: Kick Thin on 1 (%d, %d off it)", when, kOn, kOff);
+            CHECK (ohE >= 28 && ohOther == 0, "Time for Acid intro %s: Open Hat on the e (%d, %d elsewhere)", when, ohE, ohOther);
+            CHECK (chAnd >= 28 && chA >= 28 && chElse == 0, "Time for Acid intro %s: Closed Hat on the & (%d) and the a (%d), nowhere else (%d)", when, chAnd, chA, chElse);
+        };
+        grooveCheck (generateBox (song, ib), "as learned");
+        grooveLockBox (song, ib);
+        grooveCheck (generateBox (song, ib), "with GROOVE LOCK");
     }
     if (argc > 8)
     {
@@ -1578,6 +1580,24 @@ int main (int argc, char** argv)
         CHECK (ne && na && a / na > e / ne + 0.3, "Accent Pattern (Chiggity): the & %.2f, the e %.2f", na ? a / na : 0, ne ? e / ne : 0);
         ls.velShape = 0;
         CHECK (vels() == base, "Humanised (the default): the notes as generated");
+        {
+            // learned "open hat on the e, closed hat on the & and the a" in a drop
+            Song s3 = s;
+            s3.boxes[(size_t) di].set ("ohStep", 1);
+            s3.boxes[(size_t) di].set ("hatStd", 2);
+            int oh3 = -1;
+            for (size_t i = 0; i < s3.dropLanes.size(); ++i) if (s3.dropLanes[i].role == Role::OpenHat) oh3 = (int) i;
+            s3.boxes[(size_t) di].include.insert (s3.dropLanes[(size_t) oh3].uid);
+            s3.boxes[(size_t) di].laneSets[s3.dropLanes[(size_t) oh3].uid].rate = 2;
+            int ohE = 0, ohX = 0, chAnd = 0, chA = 0, chE = 0;
+            for (auto& n : generateBox (s3, di))
+            {
+                const double f = n.beat - std::floor (n.beat + 1e-6);
+                if (n.lane == oh3) (std::abs (f - 0.25) < 0.05 ? ohE : ohX)++;
+                if (n.lane == ch) { chAnd += std::abs (f - 0.5) < 0.05; chA += std::abs (f - 0.75) < 0.05; chE += std::abs (f - 0.25) < 0.05; }
+            }
+            CHECK (ohE > 20 && ohX == 0 && chAnd > 20 && chA > 20 && chE == 0, "learned drop groove: open hat on the e (%d, %d elsewhere), closed hat on the & (%d) and the a (%d), none on the e (%d)", ohE, ohX, chAnd, chA, chE);
+        }
         // GROOVE LOCK on a scratch drop: every lane one groove per 8-bar section, fills kept, undo
         const auto before = generateBox (s, di);
         const int c = grooveLockBox (s, di);

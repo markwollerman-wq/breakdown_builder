@@ -188,7 +188,8 @@ struct Song
     {
         uint16_t snare = 0;   // 16ths with a snare / clap hit
         uint16_t hat = 0;     // 16ths with a closed-hat hit
-        bool open = false;    // open hat ringing on the "&"
+        bool open = false;    // an open hat (on openStep of every beat)
+        uint8_t openStep = 2; // 1 = e, 2 = &, 3 = a
         bool riser = false;   // a sweep / riser
         bool gap = false;     // the drums pause
         bool vocal = false;   // a vocal
@@ -209,7 +210,7 @@ struct Song
     double fileLeadSec = 0;            // learned: where bar 1 sits in the file (the MIDI lines up with the file)
     double firstSoundSec = -1, firstKickSec = -1;   // learned: the first sound after the noise, the first kick
     double noiseFromBeat = -1, noiseToBeat = -1;    // learned: the noise swell into the first kick (song beats), -1 = none
-    bool alignToFile = true;           // learned tracks: the dragged MIDI includes the file's lead-in              // learned: per bar '0' + which of the e (1), & (2), a (4) the bass plays ('7' rolling 16ths, '0' none heard)   // learned: bars (0-based) where a dark, low-passed stretch opens up (from, to)
+    bool alignToFile = false;          // learned tracks: the dragged MIDI includes the file's lead-in (off: on the grid, for a clip warped with 1.1.1 on the first downbeat)              // learned: per bar '0' + which of the e (1), & (2), a (4) the bass plays ('7' rolling 16ths, '0' none heard)   // learned: bars (0-based) where a dark, low-passed stretch opens up (from, to)
     // your own patterns, loaded from MIDI files (kept with the set)
     struct UserPattern
     {

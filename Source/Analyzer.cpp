@@ -534,10 +534,18 @@ void applyLearnedParts (Song& song, const Analysis& a)
         {
             // clap / snare: muted where the track has no clap on 2 and 4
             if (avg (&Analysis::BarParts::clap) < 1.5) { if (uClap > 0) b.muted.insert (uClap); if (uSnare > 0) b.muted.insert (uSnare); }
-            // open hat: ringing on the "&" -> IN, every off-beat; otherwise out
+            // open hat: heard on the e, the & or the a of every beat -> IN, once a beat on that step; otherwise out
+            std::array<int, 4> stepVotes {};
+            for (int x = s0; x < s1; ++x) { const auto& P = a.parts[(size_t) x]; if (P.openStep > 0) ++stepVotes[(size_t) P.openStep]; }
+            const int ohStep = (int) (std::max_element (stepVotes.begin(), stepVotes.end()) - stepVotes.begin());
+            const bool heardStep = stepVotes[(size_t) ohStep] * 2 >= s1 - s0;
             if (uOpen > 0)
             {
-                if (avg (&Analysis::BarParts::hatRing) > 2.0) { b.include.insert (uOpen); b.laneSets[uOpen].rate = 2; }
+                if (heardStep || avg (&Analysis::BarParts::hatRing) > 2.0)
+                {
+                    b.include.insert (uOpen); b.laneSets[uOpen].rate = 2;
+                    if (heardStep && ohStep != 2) b.set ("ohStep", ohStep);
+                }
                 else b.muted.insert (uOpen);
             }
             // closed hat: the steps that have a hat in most bars
@@ -552,7 +560,9 @@ void applyLearnedParts (Song& song, const Analysis& a)
                 }
                 int pop = 0, odd = 0;
                 for (int k = 0; k < 16; ++k) { pop += (mask >> k) & 1; odd += (k % 2 == 1) ? ((mask >> k) & 1) : 0; }
-                if (pop >= 11) b.set ("hatStd", 0);
+                const int ea = 0xCCCC;   // the & and the a of every beat (the open hat on the e)
+                if (heardStep && ohStep == 1 && (mask & ea) == ea && (mask & 0x2222) == 0) b.set ("hatStd", 2);
+                else if (pop >= 11) b.set ("hatStd", 0);
                 else if (mask == ((1 << 2) | (1 << 6) | (1 << 10) | (1 << 14))) b.set ("hatStd", 1);
                 else if (odd == 0 && pop >= 6) b.laneSets[uHat].rate = 3;
             }
@@ -642,6 +652,26 @@ void applyLearnedParts (Song& song, const Analysis& a)
         std::vector<bool> acidBar ((size_t) nb, false);
         for (auto& sec : a.acid) for (int x = sec.first; x <= sec.second && x < nb; ++x) acidBar[(size_t) x] = true;
         song.learned.assign ((size_t) nb, {});
+        // the open hat's step, steadied over each 8-bar phrase: a bar that couldn't tell (the hats blur for a bar) but
+        // has a hat on that step in most beats follows what the rest of its phrase heard
+        std::vector<int> ostep ((size_t) nb, -1);
+        for (int b = 0; b < nb; ++b) ostep[(size_t) b] = a.parts[(size_t) b].openStep;
+        for (int ph = 0; ph < nb; ph += 8)
+        {
+            std::array<int, 4> votes {};
+            int decided = 0;
+            for (int b = ph; b < std::min (nb, ph + 8); ++b) if (a.parts[(size_t) b].openStep > 0) { ++votes[(size_t) a.parts[(size_t) b].openStep]; ++decided; }
+            const int q = (int) (std::max_element (votes.begin(), votes.end()) - votes.begin());
+            if (decided < 3 || votes[(size_t) q] * 4 < decided * 3) continue;
+            for (int b = ph; b < std::min (nb, ph + 8); ++b)
+            {
+                const auto& P = a.parts[(size_t) b];
+                if (P.openStep > 0) continue;
+                int hits = 0;
+                for (int k = q; k < 16; k += 4) hits += (P.hatMask >> k) & 1;
+                if (hits >= 3) ostep[(size_t) b] = q;
+            }
+        }
         std::vector<bool> vocal ((size_t) nb, false);
         for (int b = 0; b < nb; ++b)
         {
@@ -651,7 +681,9 @@ void applyLearnedParts (Song& song, const Analysis& a)
             for (int k = 0; k < 16; ++k) pop += (P.snareMask >> k) & 1;
             L.snare = (uint16_t) (pop >= 6 && b < (int) a.snareSure.size() && a.snareSure[(size_t) b] ? P.snareMask : 0);              // rolls and builds (dense); scattered hits aren't reliable
             L.hat = (uint16_t) (P.hat > refHat - 10.0 ? P.hatMask : 0);
-            L.open = P.hatRing > 2.0;
+            L.open = ostep[(size_t) b] > 0 || P.hatRing > 2.0;
+            L.openStep = (uint8_t) (ostep[(size_t) b] > 0 ? ostep[(size_t) b] : 2);
+            if (L.open) L.hat = (uint16_t) (L.hat & ~(0x1111 << L.openStep));   // the open hat's step is the open hat's, not a closed hat's
             bool fullKick = false;
             for (int j = 0; j < 4; ++j) { const size_t q = (size_t) (b * 4 + j); fullKick = fullKick || (q < a.beatCodes.size() && a.beatCodes[q] == 2); }
             int tops = 0;
@@ -961,6 +993,39 @@ void analyseParts (const std::vector<float>& mono, double sr, Analysis& A)
         std::sort (sortedOn.begin(), sortedOn.end());
         const double med = sortedOn[8];
         for (int k = 0; k < 16; ++k) if (hatRise[(size_t) k] > 1.0 && hatOn[(size_t) k] > med - 1.0) P.hatMask |= 1 << k;
+        {
+            // regular beats the loudness rule: a hat on the same step of every beat belongs to the groove even when it's
+            // quiet (Time for Acid's open hat on the "e" is 11 dB under the closed hat on the "&")
+            std::array<double, 4> posOn {}, posNh {};
+            std::array<int, 4> posRise {};
+            for (int k = 0; k < 16; ++k)
+            {
+                const double t = tb + k * st;
+                posOn[(size_t) (k % 4)] += hatOn[(size_t) k] / 4.0;
+                posNh[(size_t) (k % 4)] += (rmsDb (noise, sr, t, t + 0.02) - rmsDb (hat, sr, t, t + 0.02)) / 4.0;
+                posRise[(size_t) (k % 4)] += hatRise[(size_t) k] > 1.0;
+            }
+            const double loud = *std::max_element (posOn.begin() + 1, posOn.end());
+            std::array<bool, 4> regular {};
+            for (int q = 1; q < 4; ++q)
+            {
+                regular[(size_t) q] = posRise[(size_t) q] >= 3 && posOn[(size_t) q] > loud - 14.0 && posOn[(size_t) q] > P.hat - 30.0;
+                if (regular[(size_t) q]) for (int k = q; k < 16; k += 4) if (hatRise[(size_t) k] > 1.0) P.hatMask |= 1 << k;
+            }
+            // the open hat: among the off-beat hats that play every beat, the one with clearly the most body (3.5-8 kHz
+            // against 8-15 kHz). An open hat choked by the next hat a 16th later can't ring, so ringing alone misses it.
+            int best = -1;
+            double bestNh = -1e9, second = -1e9;
+            int nReg = 0;
+            for (int q = 1; q < 4; ++q)
+            {
+                if (! regular[(size_t) q]) continue;
+                ++nReg;
+                if (posNh[(size_t) q] > bestNh) { second = bestNh; bestNh = posNh[(size_t) q]; best = q; }
+                else second = std::max (second, posNh[(size_t) q]);
+            }
+            if (nReg >= 2 && best >= 0 && bestNh >= second + 2.0) P.openStep = best;
+        }
         {
             double mean = 0, var = 0;
             for (double v : midRms) mean += v / 16.0;

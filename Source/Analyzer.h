@@ -26,6 +26,7 @@ struct Analysis
         float clap = 0;        // beats 2 & 4 louder than 1 & 3, 25-110 ms after the beat (dB)
         float hatRing = 0;     // the open-hat ring on the "&" vs the other 16ths (dB)
         int hatMask = 0;       // 16 bits: steps with a hat attack
+        int openStep = -1;     // where in the beat the open hat sits (1 = e, 2 = &, 3 = a), -1 = none heard
         float sub = -120;      // 30-90 Hz level (dB)
         float subOn = -120, subAnd = -120, subEA = -120;   // on the beat / on the "&" / on the e and a
         float click = -120;    // kick click level at the beats

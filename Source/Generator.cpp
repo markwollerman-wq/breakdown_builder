@@ -1699,7 +1699,7 @@ static void replicateLearned (Out& o, const Song& song, const Box& b)
             o.removeIf ([&] (const Note& n) { return (n.lane == BK_CHat || n.lane == BK_OHat) && inBar (n, i); });
             for (int k = 0; k < 16; ++k)
                 if ((L.hat >> k) & 1) o.add (BK_CHat, i * 4.0 + k * 0.25, k % 4 == 0 ? 96 : 84);
-            if (L.open) for (int q = 0; q < 4; ++q) o.add (BK_OHat, i * 4.0 + q + 0.5, 100, 0.5);
+            if (L.open) for (int q = 0; q < 4; ++q) o.add (BK_OHat, i * 4.0 + q + L.openStep * 0.25, 100, 0.5);
         }
         if (L.gap)   // the track pauses: the drums rest (the sweeps and effects stay)
             o.removeIf ([&] (const Note& n) { return inBar (n, i) && n.lane < kNumBreakLanes && n.lane != BK_Riser && n.lane != BK_RevCrash && n.lane != BK_Down; });
@@ -2069,6 +2069,14 @@ static void clearOffbeat (std::vector<Note>& v, const Song& song, const Box& b)
     auto isAnd = [] (double beat, long& st) { st = std::lround (beat * 4.0); return std::abs (beat * 4.0 - (double) st) < 0.2 && ((st % 4) + 4) % 4 == 2; };
     std::set<long> hatSteps;
     for (auto& n : v) if (n.lane == ch) hatSteps.insert (std::lround (n.beat * 4.0));
+    // an open hat on the e or the a: the closed hat just leaves that step to it
+    v.erase (std::remove_if (v.begin(), v.end(), [&] (const Note& n)
+    {
+        long st = 0;
+        if (n.lane != ch || isAnd (n.beat, st)) return false;
+        st = std::lround (n.beat * 4.0);
+        return std::abs (n.beat * 4.0 - (double) st) < 0.2 && open.count (st) > 0;
+    }), v.end());
     std::vector<Note> add;
     for (auto it = v.begin(); it != v.end();)
     {
@@ -2426,7 +2434,25 @@ static std::vector<Note> generateCore (const Song& song, int index, const GenOpt
         if (ls.rate > 0 && (isDropType (b.type) || lane >= kNumBreakLanes)) applyRate (v, lane, ls.rate);
         if (! std || ls.rate > 0) applyDensity (v, lane, ls.density, b.seed ^ ls.seed);
     }
-    if (isDropType (b.type)) clearOffbeat (v, song, b);
+    if (isDropType (b.type))
+    {
+        // learned: the open hat on the e (or the a) instead of the &, and the closed hat on the & and the a
+        const int ohStep = b.geti ("ohStep");
+        auto laneOfR = [&] (Role r) { for (size_t i = 0; i < song.dropLanes.size(); ++i) if (song.dropLanes[i].enabled && song.dropLanes[i].role == r) return (int) i; return -1; };
+        const int ohL = laneOfR (Role::OpenHat), chL = laneOfR (Role::ClosedHat);
+        if ((ohStep == 1 || ohStep == 3) && ohL >= 0)
+            for (auto& n : v)
+                if (n.lane == ohL) { const long s16 = std::lround (n.beat * 4.0); if (std::abs (n.beat * 4.0 - (double) s16) < 0.2 && ((s16 % 4) + 4) % 4 == 2) n.beat += (ohStep - 2) * 0.25; }
+        const auto chSet = chL >= 0 ? b.laneSets.find (song.dropLanes[(size_t) chL].uid) : b.laneSets.end();
+        if (b.geti ("hatStd") == 2 && chL >= 0 && (chSet == b.laneSets.end() || chSet->second.rate == 0))
+        {
+            std::vector<Note> add;
+            for (auto& n : v)
+                if (n.lane == chL) { const long s16 = std::lround (n.beat * 4.0); if (std::abs (n.beat * 4.0 - (double) s16) < 0.2 && ((s16 % 4) + 4) % 4 == 2) { Note a = n; a.beat += 0.25; a.vel = std::max (40, n.vel - 10); add.push_back (a); } }
+            v.insert (v.end(), add.begin(), add.end());
+        }
+        clearOffbeat (v, song, b);
+    }
     snapLanesToKey (v, song, b);
     for (auto& kv : b.userPat) applyUserPattern (v, song, b, laneOfKey (song, b, kv.first), kv.second, fills);
     for (auto& kv : b.laneSets) if (! kv.second.velDefault()) applyVelocityShape (v, b, laneOfKey (song, b, kv.first), kv.second);

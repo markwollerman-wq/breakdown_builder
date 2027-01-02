@@ -108,7 +108,7 @@ int main (int argc, char** argv)
     p.processBlock (buf, midi);
 
     std::cout << "Learn from a file" << std::endl;
-    check (BbProcessor::version() == "1.11.0", "version " + BbProcessor::version());
+    check (BbProcessor::version() == "1.11.1", "version " + BbProcessor::version());
     check (p.getHostBpm() == 160.0 && p.isBpmFromHost(), "tempo read from Ableton");
     juce::String err;
     check (p.learnFromFile (trackFile, err), "start learning " + trackFile.getFileName() + " " + err);
@@ -428,7 +428,7 @@ int main (int argc, char** argv)
             // a velocity shape on the open hat in the first drop
             auto& vl = bb::editLaneSet (p.song, di, ohLane);
             vl.velShape = 5; vl.accent = { 100, 40, 80, 40, 100, 40, 80, 40, 100, 40, 80, 40, 100, 40, 80, 40 }; vl.velHum = 3;
-            p.song.alignToFile = false;
+            p.song.alignToFile = true;
         }
         p.songChanged();
         check (patDrops > 0 && bb::userPatternFor (p.song, di, ohLane) == pi, "pattern on the open hat in every drop (" + juce::String (patDrops) + " boxes)");
@@ -461,7 +461,7 @@ int main (int argc, char** argv)
             check (repBox < 0 || (p2.song.boxes[(size_t) repBox].lockOn && p2.song.boxes[(size_t) repBox].lockAdd.size() == p.song.boxes[(size_t) repBox].lockAdd.size()
                                   && p2.song.boxes[(size_t) repBox].lockDel.size() == p.song.boxes[(size_t) repBox].lockDel.size() && p2.song.boxes[(size_t) repBox].repMode == 1),
                    "REPAIR and GROOVE LOCK are saved with the set");
-            check (! p2.song.alignToFile && std::abs (p2.song.fileLeadSec - p.song.fileLeadSec) < 1e-6 && std::abs (p2.song.firstKickSec - p.song.firstKickSec) < 1e-6
+            check (p2.song.alignToFile && std::abs (p2.song.fileLeadSec - p.song.fileLeadSec) < 1e-6 && std::abs (p2.song.firstKickSec - p.song.firstKickSec) < 1e-6
                    && std::abs (p2.song.leadInBeats - p.song.leadInBeats) < 1e-6, "where bar 1 sits in the file and the lining-up choice are saved with the set");
         }
         check (p2.song.learnedHits.size() == p.song.learnedHits.size() && ! p.song.learnedHits.empty(), "the transcribed hits are saved with the set (" + juce::String ((int) p.song.learnedHits.size()) + ")");

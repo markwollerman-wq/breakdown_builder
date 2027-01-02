@@ -341,7 +341,8 @@ void BbProcessor::finishAnalysis()
              + " bars, " + juce::String ((int) song.boxes.size() - 1) + " boxes (" + juce::String (breaks) + " breakdowns) + an 8-bar mix check at the end. "
              + (song.keyDetected ? "Key: " + juce::String (bb::keyName (song.key, song.scale)) + " (detected - change it top right if it's wrong)" : juce::String ("Key not found - set it top right"));
     // where bar 1 sits in the file, and a warning when the first sound isn't on the beat (Ableton's auto-warp puts 1.1.1 on it)
-    status << ". Bar 1 is " << juce::String (song.fileLeadSec, 2) << " s into the file (the MIDI you drag carries that, so it lines up with the audio clip at the same position)";
+    status << ". Bar 1 is " << juce::String (song.fileLeadSec, 2) << " s into the file, first kick at " << juce::String (song.firstKickSec, 2)
+           << " s. The MIDI is on the grid: warp the clip with 1.1.1 on bar 1's downbeat (right-click a drag button to line it up with the unwarped file instead)";
     if (song.firstSoundSec >= 0 && song.firstKickSec >= 0 && song.bpm > 0)
     {
         const double beats = (song.firstSoundSec - song.fileLeadSec) * song.bpm / 60.0;
@@ -1054,7 +1055,7 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
     st.setProperty ("firstKick", song.firstKickSec, nullptr);
     st.setProperty ("noiseFrom", song.noiseFromBeat, nullptr);
     st.setProperty ("noiseTo", song.noiseToBeat, nullptr);
-    st.setProperty ("alignToFile", song.alignToFile, nullptr);
+    st.setProperty ("alignToFile2", song.alignToFile, nullptr);   // v1.11.1: off by default (v1.11.0 sets had it on)
     st.setProperty ("kickTopLayer", song.kickTopLayer, nullptr);
     {
         juce::String fo;
@@ -1068,9 +1069,9 @@ void BbProcessor::getStateInformation (juce::MemoryBlock& dest)
         for (auto& L : song.learned)
             lb << juce::String::toHexString ((int) L.snare).paddedLeft ('0', 4) << juce::String::toHexString ((int) L.hat).paddedLeft ('0', 4)
                << juce::String::toHexString ((L.open ? 1 : 0) | (L.riser ? 2 : 0) | (L.gap ? 4 : 0) | (L.vocal ? 8 : 0))
-               << juce::String::toHexString (L.thin ? 1 : 0);
+               << juce::String::toHexString (L.thin ? 1 : 0) << juce::String ((int) L.openStep);
         st.setProperty ("learnedBars", lb, nullptr);
-        st.setProperty ("learnedBarsW", 10, nullptr);
+        st.setProperty ("learnedBarsW", 11, nullptr);
         // the hits transcribed from the track: part, beat, velocity, length, note
         juce::String lh;
         for (auto& h : song.learnedHits)
@@ -1267,13 +1268,14 @@ void BbProcessor::setStateInformation (const void* data, int size)
     s.firstKickSec = st.getProperty ("firstKick", -1.0);
     s.noiseFromBeat = st.getProperty ("noiseFrom", -1.0);
     s.noiseToBeat = st.getProperty ("noiseTo", -1.0);
-    s.alignToFile = (bool) st.getProperty ("alignToFile", true);
+    s.alignToFile = (bool) st.getProperty ("alignToFile2", false);
     s.kickTopLayer = (bool) st.getProperty ("kickTopLayer", false);
     for (auto& tok : juce::StringArray::fromTokens (st.getProperty ("filterOpens").toString(), ";", ""))
         if (tok.contains ("-")) s.filterOpens.push_back ({ tok.upToFirstOccurrenceOf ("-", false, false).getIntValue(), tok.fromFirstOccurrenceOf ("-", false, false).getIntValue() });
     {
         const auto lb = st.getProperty ("learnedBars").toString();
-        const int w = (int) st.getProperty ("learnedBarsW", 9) == 10 ? 10 : 9;   // sets from before v1.8 have no Kick Thin flag
+        const int wp = (int) st.getProperty ("learnedBarsW", 9);
+        const int w = wp == 11 ? 11 : wp == 10 ? 10 : 9;   // before v1.8 no Kick Thin flag; before v1.11.1 no open hat step
         for (int i = 0; i + w <= lb.length(); i += w)
         {
             bb::Song::LearnedBar L;
@@ -1281,7 +1283,8 @@ void BbProcessor::setStateInformation (const void* data, int size)
             L.hat = (uint16_t) lb.substring (i + 4, i + 8).getHexValue32();
             const int f = lb.substring (i + 8, i + 9).getHexValue32();
             L.open = f & 1; L.riser = f & 2; L.gap = f & 4; L.vocal = f & 8;
-            if (w == 10) L.thin = lb.substring (i + 9, i + 10).getHexValue32() & 1;
+            if (w >= 10) L.thin = lb.substring (i + 9, i + 10).getHexValue32() & 1;
+            if (w == 11) L.openStep = (uint8_t) juce::jlimit (1, 3, lb.substring (i + 10, i + 11).getIntValue());
             s.learned.push_back (L);
         }
         for (auto& tok : juce::StringArray::fromTokens (st.getProperty ("learnedHits").toString(), ";", ""))

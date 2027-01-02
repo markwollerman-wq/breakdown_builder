@@ -238,7 +238,7 @@ static const std::vector<std::string> kOnOff { "Off", "On" };
 static const std::vector<std::string> kPickup { "Off", "Kick on 4&", "Two 16ths" };
 static const std::vector<std::string> kRollLanes { "Snare", "Clap", "Snare + clap", "Snare + kick", "Everything" };
 static const std::vector<std::string> kCurve { "Standard", "Fast", "Slow" };
-static const std::vector<std::string> kHatStd { "16ths", "Off-beat 8ths" };
+static const std::vector<std::string> kHatStd { "16ths", "Off-beat 8ths", "The & and the a" };
 
 const std::vector<ParamDef>& paramsFor (BoxType t)
 {
